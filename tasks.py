@@ -170,6 +170,15 @@ def check_linked_resources(folder: str) -> None:
         raise Exit("Linked resources missing from the release sources: " + ", ".join(missing))
 
 
+def check_no_private_keys(folder: str) -> None:
+    """The certificates made by tools/certificatesgenerator are local to a machine: a release that
+    ships the private key of a CA lets anybody sign certificates for whoever trusts that CA."""
+    keys = [f for ext in ("key", "pfx", "p12", "pem")
+            for f in glob.glob(rf"{folder}\**\*.{ext}", recursive=True)]
+    if keys:
+        raise Exit("Private keys in the release folder: " + ", ".join(keys))
+
+
 def copy_sources():
     # Validate source directories exist
     ensure_dir_exists("sources", "DMVCFramework sources")
@@ -192,7 +201,8 @@ def copy_sources():
 
     # copying tools
     print("Copying tools...")
-    ignore_patterns = shutil.ignore_patterns("*.identcache", "*.dcu", "__history", "__recovery")
+    ignore_patterns = shutil.ignore_patterns("*.identcache", "*.dcu", "__history", "__recovery", "__pycache__",
+                                             "*.key", "*.crt", "*.csr", "*.srl")
     copytree("tools\\entitygenerator", config.output_folder + "\\tools\\entitygenerator", ignore=ignore_patterns)
     copytree(
         "tools\\certificatesgenerator",
@@ -265,7 +275,7 @@ def run_robocopy(ctx, source, dest, extra_args=""):
     Robocopy exit codes: 0-7 = success, 8+ = error"""
     ensure_dir_exists(source)
     # Always exclude Delphi compilation artifacts
-    default_excludes = "/XF *.identcache *.dcu"
+    default_excludes = "/XF *.identcache *.dcu *.bpl *.o *.a"
     cmd = rf"robocopy {source} {dest} /E /NFL /NDL /NJH /NJS /nc /ns /np /r:1 /w:1 {default_excludes} {extra_args}"
     result = ctx.run(cmd, warn=True, hide=True)
     # Robocopy: exit codes 0-7 are success, 8+ are errors
@@ -1077,6 +1087,7 @@ def release(
     copy_sources()
     copy_libs(ctx)
     clean(ctx)
+    check_no_private_keys(config.output_folder)
     zip_samples(ctx, version)
     create_zip(ctx, version)
     return True
