@@ -56,6 +56,7 @@ type
     FMemoryAppender: TLoggerProMemoryRingBufferAppender;
     FTestLogger: ILogWriter;
     FOriginalVerbosityLevel: TLogLevel;
+    procedure FlushLog;
     function GetLastLogItem: TLogItem;
     function GetLastLogMessage: string;
     function GetLastLogTag: string;
@@ -205,7 +206,8 @@ type
     function NewLogger(const ACapture: TLogItemCapture; out AAppender: TLoggerProMemoryRingBufferAppender): ILogWriter;
     // a routine of its own: its closure must not share a frame with the one that holds the capture
     function LogFromAWorkerThread(const ALogger: ILogWriter): TThreadID;
-    function WaitForItems(const AAppender: TLoggerProMemoryRingBufferAppender; ACount: Integer): TArray<TLogItem>;
+    function LoggedItems(const ALogger: ILogWriter; const AAppender: TLoggerProMemoryRingBufferAppender;
+      ACount: Integer): TArray<TLogItem>;
     procedure FreeItems(var AItems: TArray<TLogItem>);
   public
     [Test]
@@ -257,6 +259,12 @@ procedure TTestLogger.TearDown;
 begin
   UseLoggerVerbosityLevel := FOriginalVerbosityLevel;
   // Logger will be released when FTestLogger goes out of scope
+end;
+
+procedure TTestLogger.FlushLog;
+begin
+  // it returns when the threads of the logger have written every item: no time to guess
+  ReleaseGlobalLogger;
 end;
 
 function TTestLogger.GetLastLogItem: TLogItem;
@@ -368,7 +376,7 @@ procedure TTestLogger.TestLogD_SimpleMessage;
 begin
   FMemoryAppender.Clear;
   LogD('Debug message');
-  Sleep(100); // Allow async logging
+  FlushLog;
   Assert.AreEqual('Debug message', GetLastLogMessage);
   Assert.AreEqual(TLogType.Debug, GetLastLogType);
 end;
@@ -377,7 +385,7 @@ procedure TTestLogger.TestLogI_SimpleMessage;
 begin
   FMemoryAppender.Clear;
   LogI('Info message');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Info message', GetLastLogMessage);
   Assert.AreEqual(TLogType.Info, GetLastLogType);
 end;
@@ -386,7 +394,7 @@ procedure TTestLogger.TestLogW_SimpleMessage;
 begin
   FMemoryAppender.Clear;
   LogW('Warning message');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Warning message', GetLastLogMessage);
   Assert.AreEqual(TLogType.Warning, GetLastLogType);
 end;
@@ -395,7 +403,7 @@ procedure TTestLogger.TestLogE_SimpleMessage;
 begin
   FMemoryAppender.Clear;
   LogE('Error message');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Error message', GetLastLogMessage);
   Assert.AreEqual(TLogType.Error, GetLastLogType);
 end;
@@ -404,7 +412,7 @@ procedure TTestLogger.TestLogF_SimpleMessage;
 begin
   FMemoryAppender.Clear;
   LogF('Fatal message');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Fatal message', GetLastLogMessage);
   Assert.AreEqual(TLogType.Fatal, GetLastLogType);
 end;
@@ -415,7 +423,7 @@ procedure TTestLogger.TestLogD_FormatString;
 begin
   FMemoryAppender.Clear;
   LogD('User %s logged in with ID %d', ['john', 123]);
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('User john logged in with ID 123', GetLastLogMessage);
   Assert.AreEqual(TLogType.Debug, GetLastLogType);
 end;
@@ -424,7 +432,7 @@ procedure TTestLogger.TestLogI_FormatString;
 begin
   FMemoryAppender.Clear;
   LogI('Processing %d items', [42]);
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Processing 42 items', GetLastLogMessage);
   Assert.AreEqual(TLogType.Info, GetLastLogType);
 end;
@@ -433,7 +441,7 @@ procedure TTestLogger.TestLogW_FormatString;
 begin
   FMemoryAppender.Clear;
   LogW('Memory usage at %d%%', [85]);
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Memory usage at 85%', GetLastLogMessage);
   Assert.AreEqual(TLogType.Warning, GetLastLogType);
 end;
@@ -442,7 +450,7 @@ procedure TTestLogger.TestLogE_FormatString;
 begin
   FMemoryAppender.Clear;
   LogE('Failed to connect to %s:%d', ['localhost', 8080]);
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Failed to connect to localhost:8080', GetLastLogMessage);
   Assert.AreEqual(TLogType.Error, GetLastLogType);
 end;
@@ -451,7 +459,7 @@ procedure TTestLogger.TestLogF_FormatString;
 begin
   FMemoryAppender.Clear;
   LogF('System crash in module %s', ['CoreEngine']);
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('System crash in module CoreEngine', GetLastLogMessage);
   Assert.AreEqual(TLogType.Fatal, GetLastLogType);
 end;
@@ -462,7 +470,7 @@ procedure TTestLogger.TestLogD_WithTag;
 begin
   FMemoryAppender.Clear;
   LogD('Debug with custom tag', 'CUSTOM_TAG');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Debug with custom tag', GetLastLogMessage);
   Assert.AreEqual('CUSTOM_TAG', GetLastLogTag);
 end;
@@ -471,7 +479,7 @@ procedure TTestLogger.TestLogI_WithTag;
 begin
   FMemoryAppender.Clear;
   LogI('Info with custom tag', 'MY_MODULE');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Info with custom tag', GetLastLogMessage);
   Assert.AreEqual('MY_MODULE', GetLastLogTag);
 end;
@@ -480,7 +488,7 @@ procedure TTestLogger.TestLogW_WithTag;
 begin
   FMemoryAppender.Clear;
   LogW('Warning with custom tag', 'SECURITY');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Warning with custom tag', GetLastLogMessage);
   Assert.AreEqual('SECURITY', GetLastLogTag);
 end;
@@ -489,7 +497,7 @@ procedure TTestLogger.TestLogE_WithTag;
 begin
   FMemoryAppender.Clear;
   LogE('Error with custom tag', 'DATABASE');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Error with custom tag', GetLastLogMessage);
   Assert.AreEqual('DATABASE', GetLastLogTag);
 end;
@@ -498,7 +506,7 @@ procedure TTestLogger.TestLogF_WithTag;
 begin
   FMemoryAppender.Clear;
   LogF('Fatal with custom tag', 'CRITICAL');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Fatal with custom tag', GetLastLogMessage);
   Assert.AreEqual('CRITICAL', GetLastLogTag);
 end;
@@ -509,7 +517,7 @@ procedure TTestLogger.TestLogD_FormatStringWithTag;
 begin
   FMemoryAppender.Clear;
   LogD('User %s action', ['admin'], 'AUTH');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('User admin action', GetLastLogMessage);
   Assert.AreEqual('AUTH', GetLastLogTag);
 end;
@@ -518,7 +526,7 @@ procedure TTestLogger.TestLogI_FormatStringWithTag;
 begin
   FMemoryAppender.Clear;
   LogI('Loaded %d records', [100], 'DATA');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Loaded 100 records', GetLastLogMessage);
   Assert.AreEqual('DATA', GetLastLogTag);
 end;
@@ -527,7 +535,7 @@ procedure TTestLogger.TestLogW_FormatStringWithTag;
 begin
   FMemoryAppender.Clear;
   LogW('Cache miss for key %s', ['user_123'], 'CACHE');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Cache miss for key user_123', GetLastLogMessage);
   Assert.AreEqual('CACHE', GetLastLogTag);
 end;
@@ -536,7 +544,7 @@ procedure TTestLogger.TestLogE_FormatStringWithTag;
 begin
   FMemoryAppender.Clear;
   LogE('Query failed: %s', ['timeout'], 'SQL');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Query failed: timeout', GetLastLogMessage);
   Assert.AreEqual('SQL', GetLastLogTag);
 end;
@@ -545,7 +553,7 @@ procedure TTestLogger.TestLogF_FormatStringWithTag;
 begin
   FMemoryAppender.Clear;
   LogF('Disk %s is full', ['C:'], 'STORAGE');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Disk C: is full', GetLastLogMessage);
   Assert.AreEqual('STORAGE', GetLastLogTag);
 end;
@@ -562,7 +570,7 @@ begin
     LPerson.Age := 30;
     FMemoryAppender.Clear;
     LogD('Person data:', LPerson);
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('Person data:'));
     Assert.IsTrue(GetLastLogMessage.Contains('John'));
     Assert.IsTrue(GetLastLogMessage.Contains('30'));
@@ -581,7 +589,7 @@ begin
     LPerson.Age := 25;
     FMemoryAppender.Clear;
     LogI('User info:', LPerson);
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('User info:'));
     Assert.IsTrue(GetLastLogMessage.Contains('Jane'));
     Assert.AreEqual(TLogType.Info, GetLastLogType);
@@ -600,7 +608,7 @@ begin
     LPerson.Age := 99;
     FMemoryAppender.Clear;
     LogW('Suspicious user:', LPerson);
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('Suspicious user:'));
     Assert.IsTrue(GetLastLogMessage.Contains('Bob'));
     Assert.AreEqual(TLogType.Warning, GetLastLogType);
@@ -619,7 +627,7 @@ begin
     LPerson.Age := 0;
     FMemoryAppender.Clear;
     LogE('Invalid user:', LPerson);
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('Invalid user:'));
     Assert.AreEqual(TLogType.Error, GetLastLogType);
   finally
@@ -637,7 +645,7 @@ begin
     LPerson.Age := -1;
     FMemoryAppender.Clear;
     LogF('Fatal user state:', LPerson);
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('Fatal user state:'));
     Assert.AreEqual(TLogType.Fatal, GetLastLogType);
   finally
@@ -657,7 +665,7 @@ begin
     LPerson.Age := 20;
     FMemoryAppender.Clear;
     LogD(LPerson);
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('DebugPerson'));
     Assert.IsTrue(GetLastLogMessage.Contains('TTestPerson'));
     Assert.AreEqual(TLogType.Debug, GetLastLogType);
@@ -676,7 +684,7 @@ begin
     LPerson.Age := 21;
     FMemoryAppender.Clear;
     LogI(LPerson);
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('InfoPerson'));
     Assert.AreEqual(TLogType.Info, GetLastLogType);
   finally
@@ -694,7 +702,7 @@ begin
     LPerson.Age := 22;
     FMemoryAppender.Clear;
     LogW(LPerson);
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('WarnPerson'));
     Assert.AreEqual(TLogType.Warning, GetLastLogType);
   finally
@@ -712,7 +720,7 @@ begin
   try
     FMemoryAppender.Clear;
     LogE(LException);
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('Test exception message'));
     Assert.AreEqual(TLogType.Error, GetLastLogType);
   finally
@@ -728,7 +736,7 @@ begin
   try
     FMemoryAppender.Clear;
     LogE(LException, 'Context info');
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('Original error') or
                   GetLastLogMessage.Contains('Context info'));
     Assert.AreEqual(TLogType.Error, GetLastLogType);
@@ -745,7 +753,7 @@ begin
   try
     FMemoryAppender.Clear;
     LogException(LException);
-    Sleep(100);
+    FlushLog;
     Assert.IsTrue(GetLastLogMessage.Contains('LogException test'));
     Assert.AreEqual(TLogType.Error, GetLastLogType);
   finally
@@ -809,7 +817,7 @@ procedure TTestLogger.TestLogEnterMethod;
 begin
   FMemoryAppender.Clear;
   LogEnterMethod('TestMethod');
-  Sleep(100);
+  FlushLog;
   Assert.IsTrue(GetLastLogMessage.Contains('>>'));
   Assert.IsTrue(GetLastLogMessage.Contains('TestMethod'));
   Assert.AreEqual(TLogType.Info, GetLastLogType);
@@ -819,7 +827,7 @@ procedure TTestLogger.TestLogExitMethod;
 begin
   FMemoryAppender.Clear;
   LogExitMethod('TestMethod');
-  Sleep(100);
+  FlushLog;
   Assert.IsTrue(GetLastLogMessage.Contains('<<'));
   Assert.IsTrue(GetLastLogMessage.Contains('TestMethod'));
   Assert.AreEqual(TLogType.Info, GetLastLogType);
@@ -831,7 +839,7 @@ procedure TTestLogger.TestLogByLevel_Debug;
 begin
   FMemoryAppender.Clear;
   MVCFramework.Logger.Log(TLogLevel.levDebug, 'Debug by level');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Debug by level', GetLastLogMessage);
   Assert.AreEqual(TLogType.Debug, GetLastLogType);
 end;
@@ -840,7 +848,7 @@ procedure TTestLogger.TestLogByLevel_Normal;
 begin
   FMemoryAppender.Clear;
   MVCFramework.Logger.Log(TLogLevel.levNormal, 'Info by level');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Info by level', GetLastLogMessage);
   Assert.AreEqual(TLogType.Info, GetLastLogType);
 end;
@@ -849,7 +857,7 @@ procedure TTestLogger.TestLogByLevel_Warning;
 begin
   FMemoryAppender.Clear;
   MVCFramework.Logger.Log(TLogLevel.levWarning, 'Warning by level');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Warning by level', GetLastLogMessage);
   Assert.AreEqual(TLogType.Warning, GetLastLogType);
 end;
@@ -858,7 +866,7 @@ procedure TTestLogger.TestLogByLevel_Error;
 begin
   FMemoryAppender.Clear;
   MVCFramework.Logger.Log(TLogLevel.levError, 'Error by level');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Error by level', GetLastLogMessage);
   Assert.AreEqual(TLogType.Error, GetLastLogType);
 end;
@@ -867,7 +875,7 @@ procedure TTestLogger.TestLogByLevel_Fatal;
 begin
   FMemoryAppender.Clear;
   MVCFramework.Logger.Log(TLogLevel.levFatal, 'Fatal by level');
-  Sleep(100);
+  FlushLog;
   Assert.AreEqual('Fatal by level', GetLastLogMessage);
   Assert.AreEqual(TLogType.Fatal, GetLastLogType);
 end;
@@ -917,32 +925,24 @@ begin
   Result := lBuilder.Build;
 end;
 
-function TTestLoggerCapture.WaitForItems(const AAppender: TLoggerProMemoryRingBufferAppender;
-  ACount: Integer): TArray<TLogItem>;
+function TTestLoggerCapture.LoggedItems(const ALogger: ILogWriter;
+  const AAppender: TLoggerProMemoryRingBufferAppender; ACount: Integer): TArray<TLogItem>;
 var
   lItems: TList<TLogItem>;
-  I, lTry: Integer;
 begin
-  // the appender runs on the thread of the logger: wait for it, at most two seconds
-  for lTry := 1 to 200 do
-  begin
-    lItems := AAppender.GetLogItems;
-    try
-      if lItems.Count >= ACount then
-      begin
-        SetLength(Result, lItems.Count);
-        for I := 0 to lItems.Count - 1 do
-          Result[I] := lItems[I];
-        Exit;
-      end;
-      for I := 0 to lItems.Count - 1 do
-        lItems[I].Free;
-    finally
-      lItems.Free;
-    end;
-    Sleep(10);
+  // it returns when the threads of the logger have written every item: no time to guess
+  ALogger.Shutdown;
+  lItems := AAppender.GetLogItems;
+  try
+    Result := lItems.ToArray;
+  finally
+    lItems.Free;
   end;
-  SetLength(Result, 0);
+  if Length(Result) <> ACount then
+  begin
+    FreeItems(Result);
+    Assert.Fail(Format('%d items expected, %d logged', [ACount, AAppender.Count]));
+  end;
 end;
 
 function TTestLoggerCapture.LogFromAWorkerThread(const ALogger: ILogWriter): TThreadID;
@@ -985,7 +985,7 @@ begin
   finally
     lE.Free;
   end;
-  lItems := WaitForItems(lAppender, 2);
+  lItems := LoggedItems(lLogger, lAppender, 2);
   try
     Assert.AreEqual(2, Integer(Length(lItems)));
     Assert.AreEqual('', lItems[0].Captured);
@@ -1010,7 +1010,7 @@ begin
     end, lAppender);
   lLogger.Error('from the main thread', 'tag');
   lWorkerThread := LogFromAWorkerThread(lLogger);
-  lItems := WaitForItems(lAppender, 2);
+  lItems := LoggedItems(lLogger, lAppender, 2);
   try
     Assert.AreEqual(2, Integer(Length(lItems)));
     // the appender and the logger run on another thread: the capture ran where the item was born
@@ -1038,7 +1038,7 @@ begin
   lLogger.Warn('w', 'tag');
   lLogger.Error('e', 'tag');
   lLogger.Fatal('f', 'tag');
-  lItems := WaitForItems(lAppender, 5);
+  lItems := LoggedItems(lLogger, lAppender, 5);
   try
     Assert.AreEqual(5, Integer(Length(lItems)));
     Assert.AreEqual('', lItems[0].Captured, 'debug');
@@ -1066,7 +1066,7 @@ begin
         Result := 'exception';
     end, lAppender);
   lLogger.Error('plain', 'tag');
-  lItems := WaitForItems(lAppender, 1);
+  lItems := LoggedItems(lLogger, lAppender, 1);
   try
     Assert.AreEqual('nil', lItems[0].Captured);
   finally
@@ -1091,7 +1091,7 @@ begin
   lE := Exception.Create('the exception');
   try
     lLogger.LogException(lE, 'it failed', 'tag');
-    lItems := WaitForItems(lAppender, 1);
+    lItems := LoggedItems(lLogger, lAppender, 1);
     try
       Assert.AreSame(lE, lReceived);
       Assert.AreEqual('x', lItems[0].Captured);
@@ -1128,7 +1128,7 @@ begin
       lSame := lReceived = E;
     end;
   end;
-  lItems := WaitForItems(lAppender, 1);
+  lItems := LoggedItems(lLogger, lAppender, 1);
   try
     Assert.IsTrue(lSame, 'the capture did not receive the exception being handled');
     Assert.AreEqual('my own text', lItems[0].LogMessage);
@@ -1155,8 +1155,8 @@ begin
   try
     lLoggerA.LogException(lE, 'it failed', 'tag');
     lLoggerB.LogException(lE, 'it failed', 'tag');
-    lItemsA := WaitForItems(lAppenderA, 1);
-    lItemsB := WaitForItems(lAppenderB, 1);
+    lItemsA := LoggedItems(lLoggerA, lAppenderA, 1);
+    lItemsB := LoggedItems(lLoggerB, lAppenderB, 1);
     try
       Assert.AreEqual(lItemsA[0].LogMessage, lItemsB[0].LogMessage);
       Assert.AreEqual(lItemsA[0].LogTag, lItemsB[0].LogTag);
@@ -1201,7 +1201,7 @@ begin
     end, lAppender);
   lLogger.Error('still logged', 'tag');
   lLogger.Info('and the next one', 'tag');
-  lItems := WaitForItems(lAppender, 2);
+  lItems := LoggedItems(lLogger, lAppender, 2);
   try
     Assert.AreEqual(2, Integer(Length(lItems)), 'logging goes on');
     Assert.AreEqual('still logged', lItems[0].LogMessage);

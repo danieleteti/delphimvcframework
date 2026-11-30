@@ -35,6 +35,7 @@ type
     fPGCtlExecutable: String;
     fPGPort: UInt16;
     fCreateDBExecutable: string;
+    fIsReadyExecutable: string;
   public
     constructor Create(const PGHome, PGDataDir: String; const PGPort: UInt16);
     procedure InitDB;
@@ -50,7 +51,7 @@ type
 implementation
 
 uses
-  Winapi.Windows, System.IOUtils, System.SysUtils;
+  Winapi.Windows, System.IOUtils, System.SysUtils, System.Diagnostics;
 
 { TPGUtil }
 
@@ -147,6 +148,7 @@ begin
   fInitDBExecutable := TPath.Combine(fPGHome, 'bin\initdb.exe');
   fPGCtlExecutable := TPath.Combine(fPGHome, 'bin\pg_ctl.exe');
   fCreateDBExecutable := TPath.Combine(fPGHome, 'bin\createdb.exe');
+  fIsReadyExecutable := TPath.Combine(fPGHome, 'bin\pg_isready.exe');
 end;
 
 procedure TPGUtil.CreateDatabase(const DatabaseName: String);
@@ -167,7 +169,8 @@ var
   lOutput: string;
 begin
   lParams := ' -D ' + fPGDataDir +
-        ' --encoding=UTF8 --lc-collate=en-US --lc-ctype=en-US --locale=en-US';
+        ' --encoding=UTF8 --lc-collate=en-US --lc-ctype=en-US --locale=en-US' +
+        ' --no-sync'; // a throwaway cluster: flushing every file takes a minute or more when the disk is busy
 //      ' --encoding=UTF8 --lc-collate=en_US.UTF-8 --lc-ctype=en_US.UTF-8 --locale=en_US';
   if SysExecute(fInitDBExecutable + lParams, lOutput) <> 0 then
   begin
@@ -194,11 +197,24 @@ begin
 end;
 
 procedure TPGUtil.StartPG;
+var
+  lOutput: string;
+  lWatch: TStopwatch;
 begin
   if not SysStartExecute(fPGCtlExecutable + ' -o "-F -p ' + fPGPort.ToString + '" -D ' + fPGDataDir
     + ' start') then
   begin
     raise Exception.Create('Cannot start postgresql');
+  end;
+  // pg_ctl runs on its own: wait for the server, or what comes next fails on a busy machine
+  lWatch := TStopwatch.StartNew;
+  while SysExecute(fIsReadyExecutable + ' -p ' + fPGPort.ToString, lOutput) <> 0 do
+  begin
+    if lWatch.ElapsedMilliseconds > 60000 then
+    begin
+      raise Exception.Create('PostgreSQL not ready after 60 seconds: ' + lOutput);
+    end;
+    Sleep(100);
   end;
 end;
 
