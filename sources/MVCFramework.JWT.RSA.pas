@@ -23,7 +23,7 @@
 // ***************************************************************************
 //
 // Asymmetric JWT Signers for DMVCFramework.
-// Uses TaurusTLS (OpenSSL 1.1.1+) for all cryptographic operations.
+// Uses TaurusTLS (OpenSSL 3.x with TaurusTLS 1.1) for all cryptographic operations.
 //
 // Supported algorithms:
 //   RS256, RS384, RS512    - RSA PKCS#1 v1.5
@@ -31,7 +31,7 @@
 //   ES256, ES384, ES512    - ECDSA (Elliptic Curve)
 //   EdDSA (Ed25519)        - Edwards Curve (newest, fastest)
 //
-// IMPORTANT: This unit requires modern OpenSSL (1.1.1+ or 3.x) via TaurusTLS.
+// IMPORTANT: This unit requires OpenSSL 3.x via TaurusTLS 1.1 (1.1.1 only with TaurusTLS 1.0).
 // It does NOT use the old OpenSSL 1.0.x libraries bundled with Delphi/Indy.
 //
 // This unit is NOT included in the framework packages (dmvcframeworkRT).
@@ -418,7 +418,7 @@ begin
     if not GetOpenSSLLoader.Load then
       raise EMVCJWTSignerException.Create(
         'Cannot load OpenSSL libraries. ' +
-        'Ensure libcrypto and libssl DLLs (1.1.1+ or 3.x) are in the application directory or system PATH.');
+        'Ensure libcrypto and libssl DLLs (3.x) are in the application directory or system PATH.');
     FOpenSSLLoaded := True;
   end;
 end;

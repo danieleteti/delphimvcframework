@@ -179,8 +179,8 @@ begin
     '-U"C:\DEV\dmvcframework\lib\loggerpro" ' +
     '-U"C:\DEV\dmvcframework\lib\dmustache" ' +
     '-U"C:\DEV\dmvcframework\lib\swagdoc\Source" ' +
-    '-U"C:\DLib\indy_extras\TaurusTLS\Source" ' +
-    '-U"C:\DLib\indy_extras\TaurusTLS\Source\Extra" ' +
+    '-U"C:\DLib\TaurusTLS\Source" ' +
+    '-U"C:\DLib\TaurusTLS\Source\Extra" ' +
     IfThen(GMCPSources <> '', '-U"' + GMCPSources + '" ', '') +
     IfThen(GExeWatchSDK <> '', '-U"' + GExeWatchSDK + '" ', '') +
     '-NSSystem;Winapi;System.Win;Vcl;Data;Data.Win;Web;Soap;Xml ' +
@@ -237,7 +237,7 @@ begin
   LBatFile := TPath.Combine(LDir, 'msbuild.bat');
   LPaths := ['C:\DEV\dmvcframework\sources', 'C:\DEV\dmvcframework\lib\loggerpro',
     'C:\DEV\dmvcframework\lib\dmustache', 'C:\DEV\dmvcframework\lib\swagdoc\Source',
-    'C:\DLib\indy_extras\TaurusTLS\Source', 'C:\DLib\indy_extras\TaurusTLS\Source\Extra'];
+    'C:\DLib\TaurusTLS\Source', 'C:\DLib\TaurusTLS\Source\Extra'];
   if GMCPSources <> '' then
     LPaths := LPaths + [GMCPSources];
   if GExeWatchSDK <> '' then

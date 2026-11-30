@@ -32,7 +32,7 @@
 //   EC   (kty=EC)   -> ES256, ES384, ES512 via TECDSAJWTSigner
 //   OKP  (kty=OKP)  -> EdDSA (Ed25519) via TEdDSAJWTSigner
 //
-// IMPORTANT: This unit requires TaurusTLS (OpenSSL 1.1.1+) at runtime.
+// IMPORTANT: This unit requires TaurusTLS (OpenSSL 3.x with TaurusTLS 1.1) at runtime.
 // It is NOT included in the framework packages (dmvcframeworkRT).
 // Add it to your project's uses clause only when you need OIDC ID token
 // signature verification via JWKS.
@@ -191,7 +191,7 @@ begin
   if not GetOpenSSLLoader.Load then
     raise EMVCJWKSException.Create(
       'Cannot load OpenSSL libraries. ' +
-      'Ensure libcrypto and libssl DLLs (1.1.1+ or 3.x) are in the application directory or system PATH.');
+      'Ensure libcrypto and libssl DLLs (3.x) are in the application directory or system PATH.');
   TInterlocked.Exchange(GOpenSSLLoaded, 1);
 end;
 

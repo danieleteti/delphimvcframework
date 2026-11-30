@@ -855,7 +855,7 @@ begin
       1: begin // Indy Direct: HTTPS uses TaurusTLS
            if rgServerProtocol.ItemIndex = 1 then
              lblProtocolDescription.Caption :=
-               'Indy Direct. HTTPS requires TaurusTLS (OpenSSL 1.1.1+) and certificate files.'
+               'Indy Direct. HTTPS requires TaurusTLS with OpenSSL 3.x and certificate files.'
            else
              lblProtocolDescription.Caption :=
                'Indy Direct: standalone Indy server, no WebBroker.';
@@ -879,7 +879,7 @@ begin
         0: lblProtocolDescription.Caption :=
              'WebBroker (Indy bridge). Standard HTTP server.';
         1: lblProtocolDescription.Caption :=
-             'WebBroker (Indy bridge). HTTPS requires TaurusTLS (OpenSSL 1.1.1+) ' +
+             'WebBroker (Indy bridge). HTTPS requires TaurusTLS with OpenSSL 3.x ' +
              'and certificate files.';
       end;
     end;
@@ -948,7 +948,7 @@ begin
   // ISAPI/Apache: TLS is handled by the front-end web server
   if (rgApplicationType.ItemIndex < 2)
     and (rgServerProtocol.ItemIndex = 1) and (cbServerEngine.ItemIndex <> 2) then
-    lHints := lHints + ['- Install TaurusTLS from GetIT or directly from github (https://github.com/TurboPack/indy_extras)'];
+    lHints := lHints + ['- Install TaurusTLS from GetIT or directly from github (https://github.com/TaurusTLS-Developers/TaurusTLS)'];
   if (rgApplicationType.ItemIndex < 2)
     and (rgServerProtocol.ItemIndex = 1) and (cbServerEngine.ItemIndex = 2) then
     lHints := lHints + ['- HTTP.sys HTTPS: bind certificate to port via "netsh http add sslcert ipport=0.0.0.0:PORT certhash=THUMBPRINT appid={GUID}"'];

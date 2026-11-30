@@ -22,7 +22,7 @@
 //
 // ***************************************************************************
 //
-// SSL provider that wires TaurusTLS (OpenSSL 1.1.1+) into IMVCServer
+// SSL provider that wires TaurusTLS (OpenSSL 3.x with TaurusTLS 1.1) into IMVCServer
 // instances backed by Indy or WebBroker.
 //
 // Add this unit to the application's uses clause ONLY when HTTPS is needed.
@@ -74,7 +74,7 @@ implementation
 uses
   System.Classes, System.SysUtils,
   IdHTTPServer, IdHTTPWebBrokerBridge, IdSSLOpenSSL,
-  TaurusTLS,
+  TaurusTLS, TaurusTLSLoader,
   MVCFramework.Commons,
   MVCFramework.Server.Indy,
   MVCFramework.Server.WebBroker;
@@ -108,6 +108,9 @@ function BuildTaurusTLSHandler(AOwner: TComponent;
 var
   LHelper: TSSLPasswordHelper;
 begin
+  // TaurusTLS 1.1 does not load OpenSSL by itself; Load is idempotent and exists in 1.0 too
+  if not GetOpenSSLLoader.Load then
+    raise EMVCException.Create('TaurusTLS: cannot load OpenSSL. TaurusTLS 1.1 needs libcrypto/libssl 3.x next to the exe or in PATH');
   Result := TTaurusTLSServerIOHandler.Create(AOwner);
   Result.SSLOptions.Mode := sslmServer;
   Result.DefaultCert.PublicKey := ACertFile;

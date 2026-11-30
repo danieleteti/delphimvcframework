@@ -125,7 +125,7 @@ begin
 {{endif}}
     lServer := TMVCServerFactory.CreateIndyDirect(lEngine);
 {{if program_server_protocol|eq,"https"}}
-    // TaurusTLS (OpenSSL 1.1.1+). Replace MVCFramework.Server.HTTPS.TaurusTLS to switch TLS stack.
+    // TaurusTLS (OpenSSL 3.x with TaurusTLS 1.1). Replace MVCFramework.Server.HTTPS.TaurusTLS to switch TLS stack.
     lServer.HTTPSConfigurator := TaurusTLSIndyConfigurator();
     lServer.UseHTTPS := True;
     lServer.CertFile := dotEnv.Env('https.cert.cacert', 'certificates\localhost.crt');

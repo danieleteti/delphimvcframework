@@ -14,7 +14,8 @@ uses
   Vcl.Dialogs,
   IdHTTPWebBrokerBridge{{if program_server_protocol|eq,"https"}},
   IdContext,
-  TaurusTLS{{endif}};
+  TaurusTLS,
+  TaurusTLSLoader{{endif}};
 
 type
   TDMVCFrameworkWindowsService = class(TService)
@@ -26,6 +27,7 @@ type
     fServer: TIdHTTPWebBrokerBridge;
 {{if program_server_protocol|eq,"https"}}
     procedure OnGetSSLPassword(ASender: TObject; var APassword: String; const AIsWrite: Boolean; var AOk: Boolean);
+    procedure OnQuerySSLPort(APort: Word; var VUseSSL: Boolean);
 {{endif}}
   public
     function GetServiceController: TServiceController; override;
@@ -80,6 +82,11 @@ begin
   AOk := True;
 end;
 
+procedure TDMVCFrameworkWindowsService.OnQuerySSLPort(APort: Word; var VUseSSL: Boolean);
+begin
+  VUseSSL := True; // Indy negotiates TLS only on 443 otherwise
+end;
+
 {{endif}}
 procedure TDMVCFrameworkWindowsService.ServiceStart(Sender: TService; var Started: Boolean);
 {{if program_server_protocol|eq,"https"}}
@@ -92,12 +99,16 @@ begin
     fServer := TIdHTTPWebBrokerBridge.Create(nil);
     try
 {{if program_server_protocol|eq,"https"}}
+      // TaurusTLS 1.1 does not load OpenSSL by itself
+      if not GetOpenSSLLoader.Load then
+        raise Exception.Create('Cannot load OpenSSL 3.x (libcrypto/libssl): put the DLLs next to the exe or in PATH');
       lTaurusTLSHandler := TTaurusTLSServerIOHandler.Create(fServer);
       lTaurusTLSHandler.SSLOptions.Mode := sslmServer;
       lTaurusTLSHandler.DefaultCert.PublicKey := dotEnv.Env('https.cert.cacert', 'certificates\localhost.crt');
       lTaurusTLSHandler.DefaultCert.PrivateKey := dotEnv.Env('https.cert.privkey', 'certificates\localhost.key');
       lTaurusTLSHandler.OnGetPassword := OnGetSSLPassword;
       fServer.IOHandler := lTaurusTLSHandler;
+      fServer.OnQuerySSLPort := OnQuerySSLPort;
       fServer.DefaultPort := StrToIntDef(dotEnv.Env('dmvc.default_server_port', '{{:program_default_server_port}}'), 443);
 {{else}}
       fServer.DefaultPort := StrToIntDef(dotEnv.Env('dmvc.default_server_port', '{{:program_default_server_port}}'), {{:program_default_server_port}});
