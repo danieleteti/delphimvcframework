@@ -63,6 +63,8 @@ type
     [Test]
     procedure TestCRUD;
     [Test]
+    procedure TestUnicodeText;
+    [Test]
     procedure TestRefresh;
     [Test]
     procedure TestInvalidateConnectionDoesNotFreeRegistryConnection;
@@ -614,6 +616,34 @@ type
     property Note: NullableString read fNote write fNote;
   end;
 
+  // Its table is created/dropped by the test itself.
+  [MVCTable('ar_unicode_text')]
+  TARUnicodeText = class(TMVCActiveRecord)
+  private
+    [MVCTableField('id', [foPrimaryKey])]
+    fID: Integer;
+    [MVCTableField('code')]
+    fCode: string;
+    [MVCTableField('note')]
+    fNote: string;
+  public
+    property ID: Integer read fID write fID;
+    property Code: string read fCode write fCode;
+    property Note: string read fNote write fNote;
+  end;
+
+  [MVCTable('ar_unicode_text')]
+  TARUnicodeTextRefresh = class(TMVCActiveRecord)
+  private
+    [MVCTableField('id', [foPrimaryKey])]
+    fID: Integer;
+    [MVCTableField('code', [foRefresh])]
+    fCode: string;
+  public
+    property ID: Integer read fID write fID;
+    property Code: string read fCode write fCode;
+  end;
+
   // Natural composite primary key (two columns, no auto-generation): the common
   // junction-table shape. Its table is created/dropped by the test itself.
   [MVCTable('ar_user_roles')]
@@ -962,6 +992,7 @@ begin
     SQLiteFileName := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), SQLiteFileName);
     LParams.Add('Database=' + SQLiteFileName);
     LParams.Add('OpenMode=CreateUTF8');
+    LParams.Add('StringFormat=Unicode');
     if AIsPooled then
     begin
       LParams.Add('Pooled=True');
@@ -1158,6 +1189,96 @@ begin
     lGuidParamType := ftGuid;
   lCustomer := TMVCActiveRecord.GetOneByWhere<TCustomerWithGUID>('idguid = ?', [lGUID.ToString], [lGuidParamType], False);
   Assert.IsNull(lCustomer);
+end;
+
+procedure TTestActiveRecordBase.TestUnicodeText;
+const
+  EMOJI_CODE = #$D83D#$DE09'9012'#$D83D#$DE42; // not in any ANSI code page
+  GREEK_NOTE = #$039C#$1FC6#$03BD#$03B9#$03BD' '#$D83D#$DE01;
+var
+  lRow: TARUnicodeText;
+  lRows: TObjectList<TARUnicodeText>;
+  lRefreshed: TARUnicodeTextRefresh;
+  lBackEnd, lVarchar, lText: string;
+begin
+  lBackEnd := ActiveRecordConnectionsRegistry.GetCurrentBackend;
+  lVarchar := 'VARCHAR(40)';
+  lText := 'TEXT';
+  if lBackEnd = TMVCActiveRecordBackEnd.FirebirdSQL then
+  begin
+    lVarchar := 'VARCHAR(40) CHARACTER SET UTF8'; // the template database has no default character set
+    lText := 'BLOB SUB_TYPE TEXT CHARACTER SET UTF8';
+  end
+  else if lBackEnd = TMVCActiveRecordBackEnd.Oracle then
+    lText := 'CLOB'
+  else if lBackEnd = TMVCActiveRecordBackEnd.MSSql then
+  begin
+    lVarchar := 'NVARCHAR(40)';
+    lText := 'NVARCHAR(MAX)';
+  end;
+  try
+    ExecTestSQL('DROP TABLE ar_unicode_text');
+  except
+  end;
+  ExecTestSQL('CREATE TABLE ar_unicode_text (id INTEGER NOT NULL PRIMARY KEY, code ' + lVarchar + ', note ' + lText + ')');
+  try
+    lRow := TARUnicodeText.Create;
+    try
+      lRow.ID := 1;
+      lRow.Code := EMOJI_CODE;
+      lRow.Note := GREEK_NOTE;
+      lRow.Insert;
+    finally
+      lRow.Free;
+    end;
+    lRow := TMVCActiveRecord.GetByPK<TARUnicodeText>(1);
+    try
+      Assert.AreEqual(EMOJI_CODE, lRow.Code, 'varchar after Insert');
+      Assert.AreEqual(GREEK_NOTE, lRow.Note, 'text after Insert');
+      lRow.Code := GREEK_NOTE;
+      lRow.Note := EMOJI_CODE + sLineBreak + GREEK_NOTE;
+      lRow.Update;
+    finally
+      lRow.Free;
+    end;
+    // the value as a parameter of a query
+    if UsesFireDAC then // FireDAC binds an untyped string as ftString, an ANSI one
+      lRows := TMVCActiveRecord.Where<TARUnicodeText>('code = ?', [GREEK_NOTE], [ftWideString])
+    else
+      lRows := TMVCActiveRecord.Where<TARUnicodeText>('code = ?', [GREEK_NOTE]);
+    try
+      Assert.AreEqual(1, Integer(lRows.Count), 'Where');
+      Assert.AreEqual(GREEK_NOTE, lRows[0].Code, 'varchar after Update');
+      Assert.AreEqual(EMOJI_CODE + sLineBreak + GREEK_NOTE, lRows[0].Note, 'text after Update');
+    finally
+      lRows.Free;
+    end;
+    TMVCActiveRecord.ExecSQL('UPDATE ar_unicode_text SET code = :code', [EMOJI_CODE]);
+    lRow := TMVCActiveRecord.GetByPK<TARUnicodeText>(1);
+    try
+      Assert.AreEqual(EMOJI_CODE, lRow.Code, 'ExecSQL');
+    finally
+      lRow.Free;
+    end;
+    // values the database sends back with the INSERT
+    if lBackEnd <> TMVCActiveRecordBackEnd.MySQL then
+    begin
+      lRefreshed := TARUnicodeTextRefresh.Create;
+      try
+        lRefreshed.ID := 2;
+        lRefreshed.Code := GREEK_NOTE;
+        lRefreshed.Insert;
+        Assert.AreEqual(GREEK_NOTE, lRefreshed.Code, 'foRefresh');
+      finally
+        lRefreshed.Free;
+      end;
+    end;
+  finally
+    try
+      ExecTestSQL('DROP TABLE ar_unicode_text');
+    except
+    end;
+  end;
 end;
 
 procedure TTestActiveRecordBase.TestCRUDWithSpaces;
@@ -3109,6 +3230,7 @@ begin
     LParams.Add('Database=' + GDBFileName);
     LParams.Add('user_name=sysdba');
     LParams.Add('password=masterkey');
+    LParams.Add('CharacterSet=UTF8');
     if AIsPooled then
     begin
       LParams.Add('Pooled=True');
@@ -3474,6 +3596,7 @@ begin
     LParams.Add('Database=localhost:' + ORACLE_PORT.ToString + '/FREEPDB1');
     LParams.Add('User_Name=guida');
     LParams.Add('Password=guida');
+    LParams.Add('CharacterSet=UTF8'); // not NLS_LANG, which on Windows is the ANSI code page
     if AIsPooled then
     begin
       LParams.Add('Pooled=True');
@@ -5928,10 +6051,24 @@ end;
 
 {$IF Defined(TEST_UNIDAC)}
 
+// the connection a user gets from the same FireDAC definition; not pooled, the fixtures drop the database
+function NewUniDACConnection(const aConDefName: string): TUniConnection;
+var
+  lParams: TStringList;
+begin
+  lParams := TStringList.Create;
+  try
+    FDManager.GetConnectionDefParams(aConDefName, lParams);
+    Result := UniDACConnectionFromFireDACDef(lParams);
+    Result.Pooling := False;
+  finally
+    lParams.Free;
+  end;
+end;
+
 procedure UseUniDACAsDefault(const aConnection: TUniConnection);
 begin
   ActiveRecordConnectionsRegistry.RemoveDefaultConnection;
-  aConnection.LoginPrompt := False;
   aConnection.Connect;
   AddDefaultUniDACConnection(aConnection, aoOwned); // Teardown's RemoveDefaultConnection frees it
 end;
@@ -5950,15 +6087,9 @@ procedure TTestActiveRecordUniDACFirebird.UseARConnection;
 var
   lConn: TUniConnection;
 begin
-  lConn := TUniConnection.Create(nil);
-  lConn.ProviderName := 'InterBase';
-  lConn.Database := GDBFileName;
-  lConn.Username := 'sysdba';
-  lConn.Password := 'masterkey';
+  lConn := NewUniDACConnection(fConDefName);
   lConn.SpecificOptions.Values['ClientLibrary'] :=
     TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'firebird\fbclient.dll');
-  // text blobs as memo fields, as FireDAC reads them; without it UniDAC reports BLOB SUB_TYPE TEXT as ftBlob
-  lConn.SpecificOptions.Values['EnableMemos'] := 'True';
   UseUniDACAsDefault(lConn);
 end;
 
@@ -5976,11 +6107,8 @@ procedure TTestActiveRecordUniDACPostgreSQL.UseARConnection;
 var
   lConn: TUniConnection;
 begin
-  lConn := TUniConnection.Create(nil);
-  lConn.ProviderName := 'PostgreSQL';
+  lConn := NewUniDACConnection(fConDefName);
   lConn.Server := '127.0.0.1';
-  lConn.Port := PG_PORT;
-  lConn.Database := 'activerecordtest';
   lConn.Username := GetEnvironmentVariable('USERNAME'); // initdb's superuser is the OS user
   UseUniDACAsDefault(lConn);
 end;
@@ -5996,18 +6124,8 @@ begin
 end;
 
 procedure TTestActiveRecordUniDACMariaDB.UseARConnection;
-var
-  lConn: TUniConnection;
 begin
-  lConn := TUniConnection.Create(nil);
-  lConn.ProviderName := 'MySQL';
-  lConn.Server := '127.0.0.1';
-  lConn.Port := MARIADB_PORT;
-  lConn.Database := 'activerecordtest';
-  lConn.Username := 'root';
-  lConn.SpecificOptions.Values['Charset'] := 'utf8mb4';
-  lConn.SpecificOptions.Values['UseUnicode'] := 'True';
-  UseUniDACAsDefault(lConn);
+  UseUniDACAsDefault(NewUniDACConnection(fConDefName));
 end;
 {$IF Defined(TEST_MSSQL)}
 
@@ -6022,19 +6140,8 @@ begin
 end;
 
 procedure TTestActiveRecordUniDACMSSQL.UseARConnection;
-var
-  lConn: TUniConnection;
 begin
-  lConn := TUniConnection.Create(nil);
-  lConn.ProviderName := 'SQL Server';
-  lConn.Server := 'localhost';
-  lConn.Port := MSSQL_PORT;
-  lConn.Database := 'guida';
-  lConn.Username := 'sa';
-  lConn.Password := 'Masterkey!2026';
-  lConn.SpecificOptions.Values['Provider'] := 'prDirect';
-  lConn.SpecificOptions.Values['TrustServerCertificate'] := 'True';
-  UseUniDACAsDefault(lConn);
+  UseUniDACAsDefault(NewUniDACConnection(fConDefName));
 end;
 {$ENDIF}
 {$IF Defined(TEST_ORACLE)}
@@ -6050,18 +6157,8 @@ begin
 end;
 
 procedure TTestActiveRecordUniDACOracle.UseARConnection;
-var
-  lConn: TUniConnection;
 begin
-  lConn := TUniConnection.Create(nil);
-  lConn.ProviderName := 'Oracle';
-  lConn.Server := 'localhost:' + ORACLE_PORT.ToString + '/FREEPDB1';
-  lConn.Username := 'guida';
-  lConn.Password := 'guida';
-  lConn.SpecificOptions.Values['Direct'] := 'True';
-  // Unicode binds: without it an INSERT with a CLOB column fails with ORA-24816
-  lConn.SpecificOptions.Values['UseUnicode'] := 'True';
-  UseUniDACAsDefault(lConn);
+  UseUniDACAsDefault(NewUniDACConnection(fConDefName));
 end;
 {$ENDIF}
 {$ENDIF}

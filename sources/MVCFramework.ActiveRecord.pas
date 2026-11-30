@@ -3819,7 +3819,7 @@ begin
   if Length(Params) > lCmd.Params.Count then
     raise EMVCActiveRecord.CreateFmt('ExecSQL: %d values for %d parameters', [Length(Params), lCmd.Params.Count]);
   for I := 0 to High(Params) do
-    lCmd.Params[I].Value := Params[I];
+    SetARParamValue(lCmd.Params[I], Params[I]);
   lCmd.Execute;
   Result := lCmd.RowsAffected;
 end;

@@ -729,6 +729,7 @@ begin
     Assert.AreEqual('u', lConn.Username);
     Assert.AreEqual('p', lConn.Password);
     Assert.AreEqual('UTF8', lConn.SpecificOptions.Values['Charset']);
+    Assert.AreEqual('True', lConn.SpecificOptions.Values['UseUnicode']);
     Assert.IsTrue(lConn.Pooling, 'Pooled=True');
     Assert.IsFalse(lConn.LoginPrompt);
   finally

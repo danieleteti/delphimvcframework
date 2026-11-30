@@ -64,6 +64,7 @@ implementation
 
 uses
   System.SysUtils,
+  System.StrUtils,
   System.Variants,
   Data.DB,
   DBAccess,
@@ -142,8 +143,9 @@ type
 
 const
   FIREDAC_TO_UNIDAC: array [0 .. 7] of TFireDACDriverMap = (
+    // UseUnicode: without it UniDAC converts the text to the ANSI code page and loses what is not in it
     (DriverID: 'PG'; ProviderName: 'PostgreSQL'; CharsetOption: 'Charset'; DatabaseIsServer: False;
-      Options: ''),
+      Options: 'UseUnicode=True'),
     (DriverID: 'FB'; ProviderName: 'InterBase'; CharsetOption: 'Charset'; DatabaseIsServer: False;
       Options: 'EnableMemos=True;UseUnicode=True'),
     (DriverID: 'FBEmbedded'; ProviderName: 'InterBase'; CharsetOption: 'Charset'; DatabaseIsServer: False;
@@ -516,7 +518,7 @@ begin
   begin
     if I < Length(aTypes) then
       fParams[I].DataType := aTypes[I];
-    fParams[I].Value := aValues[I];
+    SetARParamValue(fParams[I], aValues[I]);
   end;
   Open;
 end;
@@ -528,13 +530,15 @@ begin
   inherited Create;
   fConnection := aConnection;
   // the provider options ActiveRecord needs: without them text blobs are read as binary
-  // (InterBase/Firebird) and an INSERT with a CLOB column fails with ORA-24816 (Oracle)
+  // (InterBase/Firebird), the text outside the ANSI code page is lost, and on Oracle an INSERT
+  // with a CLOB column fails with ORA-24816
   if SameText(aConnection.ProviderName, 'InterBase') and
     not SameText(aConnection.SpecificOptions.Values['EnableMemos'], 'True') then
     LogW('ActiveRecord on UniDAC/InterBase: set SpecificOptions.Values[''EnableMemos''] := ''True''');
-  if SameText(aConnection.ProviderName, 'Oracle') and
+  if MatchText(aConnection.ProviderName, ['PostgreSQL', 'MySQL', 'InterBase', 'Oracle', 'SQLite']) and
     not SameText(aConnection.SpecificOptions.Values['UseUnicode'], 'True') then
-    LogW('ActiveRecord on UniDAC/Oracle: set SpecificOptions.Values[''UseUnicode''] := ''True''');
+    LogW('ActiveRecord on UniDAC/' + aConnection.ProviderName +
+      ': set SpecificOptions.Values[''UseUnicode''] := ''True''');
 end;
 
 function TMVCUniDACConnection.CreateCommand(const aSQL: string;

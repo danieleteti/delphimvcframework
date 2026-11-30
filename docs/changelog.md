@@ -348,8 +348,8 @@ ODBCAdvanced (UniDAC does not see it). Then build every project and list the cha
     `CharacterSet` (PostgreSQL, InterBase, MySQL) are copied; Oracle's EZConnect `host:port/service`
     in `Database` goes to `Server`; `Pooled=True` turns on UniDAC pooling;
     `ODBCAdvanced=TrustServerCertificate=yes` becomes `TrustServerCertificate`. The provider
-    options ActiveRecord needs are set: InterBase `EnableMemos` and `UseUnicode`, MySQL
-    `UseUnicode`, SQL Server `Provider=prDirect`, Oracle `Direct` and `UseUnicode`, SQLite `Direct`,
+    options ActiveRecord needs are set: PostgreSQL `UseUnicode`, InterBase `EnableMemos` and
+    `UseUnicode`, MySQL `UseUnicode`, SQL Server `Provider=prDirect`, Oracle `Direct` and `UseUnicode`, SQLite `Direct`,
     `UseUnicode`, `LockingMode=lmNormal`, `BusyTimeout=10000` and `ForceCreateDatabase` (as FireDAC
     does). Any other `DriverID` raises `EMVCActiveRecord`. Other FireDAC parameters are ignored.
   - Every method that takes a `TFDConnection` has a twin that takes a `TCustomConnection`, so a
@@ -363,7 +363,8 @@ ODBCAdvanced (UniDAC does not see it). Then build every project and list the cha
     `TUniConnection` without `MVCFramework.ActiveRecord.UniDAC` in the uses clause raises
     `EMVCActiveRecordAdapter`, and the message names the unit to add.
   - `TMVCActiveRecord.ExecSQL(SQL, Params): Int64` runs a statement on the current connection, of
-    any library, and returns the rows affected (`:name` and `?` markers); it replaces
+    any library, and returns the rows affected (`:name` and `?` markers; strings are bound as
+    Unicode); it replaces
     `CurrentConnection.ExecSQL`, which is FireDAC-only. `TMVCActiveRecord.CurrentARConnection`
     returns the current connection as an `IMVCActiveRecordConnection`;
     `ActiveRecordConnectionsRegistry.CreateConnection(defname)` returns a new connection (yours to
@@ -389,10 +390,13 @@ ODBCAdvanced (UniDAC does not see it). Then build every project and list the cha
     SQLite with more than one connection to the file (threads, named connections) needs
     `LockingMode=lmNormal` (UniDAC's default keeps the file locked, a second connection waits
     forever) and a `BusyTimeout` (FireDAC waits 10 s, UniDAC 0): the translation sets both.
-  - Two provider options are required (a warning is logged when they are missing):
-    Firebird/InterBase `SpecificOptions.Values['EnableMemos'] := 'True'` (otherwise text blobs
-    are read as binary); Oracle `SpecificOptions.Values['UseUnicode'] := 'True'` (otherwise an
-    INSERT with a CLOB column fails with ORA-24816).
+  - A `TUniConnection` you configure yourself needs two provider options (a warning is logged when
+    they are missing; a connection built from a FireDAC definition has them):
+    `SpecificOptions.Values['UseUnicode'] := 'True'` on PostgreSQL, MySQL, Firebird/InterBase, SQLite
+    and Oracle (otherwise UniDAC converts the text to the ANSI code page, and an emoji is written and
+    read as `??`; on Oracle an INSERT with a CLOB column also fails with ORA-24816), and
+    `SpecificOptions.Values['EnableMemos'] := 'True'` on Firebird/InterBase (otherwise text blobs are
+    read as binary).
   - On Firebird/InterBase the adapter turns off the per-query AutoCommit inside an explicit
     transaction, so `UseTransactionContext` rolls back as on FireDAC.
   - Tested with the whole ActiveRecord suite running on UniDAC: Firebird, PostgreSQL, MariaDB,

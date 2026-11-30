@@ -84,6 +84,10 @@ type
   /// <summary>A new connection, owned by the caller, built from the FireDAC connection definition aConnectionDefName.</summary>
   TMVCARConnectionDefFactory = reference to function(const aConnectionDefName: string): TCustomConnection;
 
+/// <summary>Assigns a value of unknown type. A string is bound as Unicode, as the fields of an entity are: left to
+/// itself TFDParam makes it an ftString and converts it to ANSI.</summary>
+procedure SetARParamValue(const aParam: TFDParam; const aValue: Variant);
+
 /// <summary>Register in the initialization of the adapter unit, unregister in its finalization.</summary>
 procedure RegisterARConnectionAdapter(aConnectionClass: TClass; aFactory: TMVCARConnectionAdapterFactory);
 procedure UnregisterARConnectionAdapter(aConnectionClass: TClass);
@@ -99,6 +103,9 @@ procedure UnregisterARDataAccessLibrary(const aName: string);
 function ARDataAccessLibrary(const aName: string): TMVCARConnectionDefFactory;
 
 implementation
+
+uses
+  System.Variants;
 
 // shortcut: no lock, registration is meant for initialization/finalization sections; add one if libraries
 // ever get registered while requests run
@@ -117,6 +124,13 @@ const
   ADAPTER_UNITS: array [0 .. 1] of TAdapterUnit = (
     (ConnectionClassName: 'TFDConnection'; UnitName: 'MVCFramework.ActiveRecord'),
     (ConnectionClassName: 'TUniConnection'; UnitName: 'MVCFramework.ActiveRecord.UniDAC (package dmvcframeworkUniDAC)'));
+
+procedure SetARParamValue(const aParam: TFDParam; const aValue: Variant);
+begin
+  if (aParam.DataType = ftUnknown) and VarIsStr(aValue) then
+    aParam.DataType := ftWideString;
+  aParam.Value := aValue;
+end;
 
 procedure RegisterARConnectionAdapter(aConnectionClass: TClass; aFactory: TMVCARConnectionAdapterFactory);
 begin
