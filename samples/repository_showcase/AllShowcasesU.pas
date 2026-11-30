@@ -1601,7 +1601,7 @@ begin
     Log('2. Exists: Customer with ID=1 not found');
 
   // GetAll (limit to 5 for display)
-  lCustomers := lRepo.SelectRQL('limit(5,0)', 5);
+  lCustomers := lRepo.SelectRQL('limit(0,5)', 5);
   try
     Log(Format('3. GetAll (first 5): Retrieved %d customers', [lCustomers.Count]));
   finally

@@ -78,6 +78,11 @@ def get_delphi_projects_to_build(which=""):
         projects += glob.glob(r"samples\**\*.dproj")
         projects += glob.glob(r"samples\**\**\*.dproj")
         projects += glob.glob(r"samples\**\**\**\*.dproj")
+        if not _unidac_installed():
+            # the *_unidac samples need Devart UniDAC
+            for p in [p for p in projects if p.lower().endswith("_unidac.dproj")]:
+                print("UniDAC not installed: skipped " + p)
+                projects.remove(p)
     return sorted(projects)
 
 
@@ -231,6 +236,9 @@ def copy_sources():
     if not folders:
         raise Exit("No package folders found in packages directory")
 
+    # optional packages, only in the version folders that have them (UniDAC: d102 and later)
+    optional_files = ["dmvcframeworkUniDAC.dproj", "dmvcframeworkUniDAC.dpk"]
+
     for folder in folders:
         print(f"Copying DMVCFramework Delphi {folder} packages...")
         for file in files:
@@ -239,6 +247,10 @@ def copy_sources():
             copy2(
                 rf"packages\{folder}\{file}", config.output_folder + rf"\packages\{folder}"
             )
+        for file in optional_files:
+            if os.path.isfile(rf"packages\{folder}\{file}"):
+                print("Copying " + file + " to " + config.output_folder + f"\\packages\\{folder}")
+                copy2(rf"packages\{folder}\{file}", config.output_folder + rf"\packages\{folder}")
 
 
 def ensure_dir_exists(path, description=""):
@@ -496,6 +508,77 @@ def tests_httpsys(ctx):
 def tests_all(ctx):
     """Builds and execute all unit tests with Classic, Indy Direct, and HTTP.sys servers"""
     pass
+
+
+UNIDAC_LIB = r"C:\Program Files (x86)\Devart\UniDAC for RAD Studio 13\Lib"
+
+
+def _unidac_installed() -> bool:
+    return os.path.isfile(os.path.join(UNIDAC_LIB, "Win32", "dac370.dcp"))
+
+
+# The whole ActiveRecord suite on UniDAC (Firebird, PostgreSQL, MariaDB: the servers the suite starts itself;
+# SQL Server: docker run -d --name dmvc-mssql -p 1433:1433 -e ACCEPT_EULA=Y -e "MSSQL_SA_PASSWORD=Masterkey!2026"
+# -e MSSQL_PID=Developer mcr.microsoft.com/mssql/server:2022-latest, then CREATE DATABASE guida), plus the FireDAC
+# SQL Server fixture, which only CI_UNIDAC compiles. Oracle: docker run -d --name dmvc-oracle -p 1523:1521
+# -e ORACLE_PASSWORD=masterkey -e APP_USER=guida -e APP_USER_PASSWORD=guida gvenzl/oracle-free:slim; the FireDAC
+# side needs the Oracle Instant Client of the platform's bitness (ORACLE_INSTANT_CLIENT, put first in the PATH
+# of the test process only).
+UNIDAC_TEST_FIXTURES = [
+    "ActiveRecordUniDACTestsU",
+    "ActiveRecordConnectionAdapterTestsU",
+    "ActiveRecordTestsU.TTestActiveRecordUniDACFirebird",
+    "ActiveRecordTestsU.TTestActiveRecordUniDACPostgreSQL",
+    "ActiveRecordTestsU.TTestActiveRecordUniDACMariaDB",
+    "ActiveRecordTestsU.TTestActiveRecordMSSQL",
+    "ActiveRecordTestsU.TTestActiveRecordUniDACMSSQL",
+    "ActiveRecordTestsU.TTestActiveRecordOracle",
+    "ActiveRecordTestsU.TTestActiveRecordUniDACOracle",
+]
+ORACLE_INSTANT_CLIENT = {
+    "Win32": r"C:\DLib\oracle\x86\instantclient_19_28",  # the last 32-bit Instant Client is 19c
+    "Win64": r"C:\DLib\oracle\x64\instantclient_23_0",
+}
+
+
+@task()
+def tests_unidac(ctx):
+    """Builds the unit tests with TEST_UNIDAC (config CI_UNIDAC) and runs the ActiveRecord UniDAC tests (Win32 and Win64)"""
+    if not _unidac_installed():
+        raise Exit("UniDAC for RAD Studio 13 not found in " + UNIDAC_LIB)
+    testclient = r"unittests\general\TestClient\DMVCFrameworkTests.dproj"
+    testserver = r"unittests\general\TestServer\TestServer.dproj"
+    for platform, bin_folder in (("Win32", "bin32"), ("Win64", "bin64")):
+        print(f"\nBuilding Unit Test client with TEST_UNIDAC ({platform})")
+        build_delphi_project(ctx, testclient, config="CI_UNIDAC", platform=platform)
+        # the end-to-end streaming tests of the suite talk to the test server
+        build_delphi_project(ctx, testserver, config="CI", platform=platform)
+        subprocess.Popen([r"unittests\general\TestServer\bin\TestServer.exe"], shell=True)
+        time.sleep(1)
+        lEnv = os.environ.copy()
+        lEnv["PATH"] = ORACLE_INSTANT_CLIENT[platform] + os.pathsep + lEnv.get("PATH", "")
+        try:
+            r = subprocess.run(
+                [rf"unittests\general\TestClient\{bin_folder}\DMVCFrameworkTests.exe",
+                 "--run:" + ",".join(UNIDAC_TEST_FIXTURES),
+                 "--exitbehavior:Continue"],
+                env=lEnv,
+            )
+        finally:
+            subprocess.run(["taskkill", "/f", "/im", "TestServer.exe"], capture_output=True)
+        if r.returncode != 0:
+            raise Exit(f"UniDAC tests failed ({platform})")
+
+
+@task()
+def build_unidac(ctx):
+    """Builds the dmvcframeworkUniDAC package (Delphi 13, Win32 and Win64) after build-core; skipped when UniDAC is not installed"""
+    if not _unidac_installed():
+        print("UniDAC not installed: skipped dmvcframeworkUniDAC")
+        return
+    for platform in ("Win32", "Win64"):
+        # it rebuilds dmvcframeworkRT and SwagDoc too: same configuration as build-core
+        build_delphi_project(ctx, r"packages\d130\dmvcframeworkUniDAC.dproj", config="DEBUG", platform=platform)
 
 
 # ---------------------------------------------------------------------------

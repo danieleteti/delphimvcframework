@@ -24,7 +24,7 @@ uses
   WebModuleU in 'WebModuleU.pas' {MyWebModule: TWebModule},
   Entities in 'Entities.pas',
   EntitiesProcessors in 'EntitiesProcessors.pas',
-  FDConnectionConfigU in '..\activerecord_showcase\FDConnectionConfigU.pas',
+  ConnectionConfigU in '..\activerecord_showcase\ConnectionConfigU.pas',
   OtherControllerU in 'OtherControllerU.pas';
 
 {$R *.res}

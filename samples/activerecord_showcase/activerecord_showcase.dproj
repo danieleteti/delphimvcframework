@@ -117,7 +117,7 @@
             <FormType>dfm</FormType>
         </DCCReference>
         <DCCReference Include="EntitiesU.pas"/>
-        <DCCReference Include="FDConnectionConfigU.pas"/>
+        <DCCReference Include="ConnectionConfigU.pas"/>
         <DCCReference Include="..\..\sources\MVCFramework.RQL.AST2FirebirdSQL.pas"/>
         <DCCReference Include="..\..\sources\MVCFramework.SQLGenerators.MySQL.pas"/>
         <DCCReference Include="..\..\sources\MVCFramework.SQLGenerators.Firebird.pas"/>

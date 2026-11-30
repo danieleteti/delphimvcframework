@@ -142,6 +142,7 @@
         <DCCReference Include="..\..\sources\MVCFramework.Middleware.Trace.pas"/>
         <DCCReference Include="..\..\sources\MVCFramework.Middleware.ETag.pas"/>
         <DCCReference Include="..\..\sources\MVCFramework.ActiveRecord.pas"/>
+        <DCCReference Include="..\..\sources\MVCFramework.ActiveRecord.Connection.pas"/>
         <DCCReference Include="..\..\sources\MVCFramework.ActiveRecordController.pas"/>
         <DCCReference Include="..\..\sources\MVCFramework.Cache.pas"/>
         <DCCReference Include="..\..\sources\MVCFramework.Commons.pas"/>

@@ -54,7 +54,7 @@ uses
   MVCFramework.ActiveRecordController,
   MVCFramework.ActiveRecord,
   MVCFramework.Middleware.StaticFiles,
-  FDConnectionConfigU,
+  ConnectionConfigU,
   OtherControllerU;
 
 procedure TMyWebModule.WebModuleCreate(Sender: TObject);

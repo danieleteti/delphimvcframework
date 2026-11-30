@@ -215,12 +215,15 @@ type
   /// </summary>
   TMVCRepositoryWithConnection<T: TMVCActiveRecord, constructor> = class(TMVCRepository<T>)
   private
-    fConnection: TFDConnection;
+    fConnection: TCustomConnection;
     fOwnsConnection: Boolean;
   protected
+    /// <summary>Raises when the connection is not a FireDAC one.</summary>
     function GetConnection: TFDConnection; override;
   public
-    constructor Create(const aConnection: TFDConnection; const aOwnsConnection: Boolean = False); reintroduce;
+    constructor Create(const aConnection: TFDConnection; const aOwnsConnection: Boolean = False); reintroduce; overload;
+    /// <summary>A connection of any library with an ActiveRecord adapter (TFDConnection, TUniConnection, ...).</summary>
+    constructor Create(const aConnection: TCustomConnection; const aOwnsConnection: Boolean = False); reintroduce; overload;
     destructor Destroy; override;
   end;
 
@@ -433,6 +436,11 @@ end;
 
 constructor TMVCRepositoryWithConnection<T>.Create(const aConnection: TFDConnection; const aOwnsConnection: Boolean);
 begin
+  Create(TCustomConnection(aConnection), aOwnsConnection);
+end;
+
+constructor TMVCRepositoryWithConnection<T>.Create(const aConnection: TCustomConnection; const aOwnsConnection: Boolean);
+begin
   inherited Create;
   fConnection := aConnection;
   fOwnsConnection := aOwnsConnection;
@@ -447,7 +455,9 @@ end;
 
 function TMVCRepositoryWithConnection<T>.GetConnection: TFDConnection;
 begin
-  Result := fConnection;
+  if (fConnection <> nil) and not (fConnection is TFDConnection) then
+    raise EMVCActiveRecord.Create('This repository uses a non-FireDAC connection: use TMVCActiveRecord.CurrentARConnection');
+  Result := TFDConnection(fConnection);
 end;
 
 

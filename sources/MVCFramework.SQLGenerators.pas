@@ -28,7 +28,7 @@ unit MVCFramework.SQLGenerators;
 // for all supported databases. Each generator auto-registers in its initialization
 // section - no code needed, just add this unit to the uses clause of your .dpr.
 //
-// Supported: PostgreSQL, Firebird, Interbase, MSSQL, MySQL, Oracle, SQLite
+// Supported: PostgreSQL, Firebird, Interbase, MSSQL, MySQL, MariaDB, Oracle, SQLite
 
 interface
 
@@ -42,6 +42,7 @@ uses
   MVCFramework.SQLGenerators.Interbase,
   MVCFramework.SQLGenerators.MSSQL,
   MVCFramework.SQLGenerators.MySQL,
+  MVCFramework.SQLGenerators.MariaDB,
   MVCFramework.SQLGenerators.Oracle,
   MVCFramework.SQLGenerators.Sqlite;
 

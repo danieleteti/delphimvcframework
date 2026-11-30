@@ -62,6 +62,7 @@ type
       const Step: Integer = 1): string; override;
     function UsesReturningIntoParams: Boolean; override;
     function HandlesRefreshNatively: Boolean; override;
+    function BindsDateTimeAsTimeStamp: Boolean; override;
   end;
 
 implementation
@@ -266,6 +267,12 @@ begin
   // See the comment in BuildOracleReturningClause: foRefresh columns are read
   // back by a separate SELECT, not through RETURNING ... INTO.
   Result := False;
+end;
+
+function TMVCSQLGeneratorOracle.BindsDateTimeAsTimeStamp: Boolean;
+begin
+  // a ftDateTime parameter is bound as DATE and loses the milliseconds
+  Result := True;
 end;
 
 initialization

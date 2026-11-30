@@ -40,6 +40,10 @@ uses
   MVCFramework.Tests.Serializer.Intf in '..\..\common\MVCFramework.Tests.Serializer.Intf.pas',
   MVCFramework.Serializer.JsonDataObjects.OptionalCustomTypes in '..\..\..\sources\MVCFramework.Serializer.JsonDataObjects.OptionalCustomTypes.pas',
   ActiveRecordTestsU in 'ActiveRecordTestsU.pas',
+  ActiveRecordConnectionAdapterTestsU in 'ActiveRecordConnectionAdapterTestsU.pas',
+{$IF Defined(TEST_UNIDAC)}
+  ActiveRecordUniDACTestsU in 'ActiveRecordUniDACTestsU.pas',
+{$ENDIF}
   TestConstsU in 'TestConstsU.pas',
   MVCFramework.RESTClient.Indy in '..\..\..\sources\MVCFramework.RESTClient.Indy.pas',
   MVCFramework.RESTClient.Intf in '..\..\..\sources\MVCFramework.RESTClient.Intf.pas',

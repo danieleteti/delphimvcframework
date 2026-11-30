@@ -151,7 +151,7 @@
         </DCCReference>
         <DCCReference Include="Entities.pas"/>
         <DCCReference Include="EntitiesProcessors.pas"/>
-        <DCCReference Include="..\activerecord_showcase\FDConnectionConfigU.pas"/>
+        <DCCReference Include="..\activerecord_showcase\ConnectionConfigU.pas"/>
         <DCCReference Include="OtherControllerU.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>

@@ -23,7 +23,7 @@ Each folder contains a self-contained sample project. Build with Delphi 10.1+ an
 | `simple_api_using_mvcactiverecord_with_version` | Same, with URL-based API versioning |
 | `simple_api_using_repository_with_injection` | REST API using the Repository pattern |
 | `activerecord_restful_crud` | Full CRUD through `TMVCActiveRecordController` |
-| `activerecord_showcase` | ActiveRecord features: queries, RQL, transactions, nullables |
+| `activerecord_showcase` | ActiveRecord features: queries, RQL, transactions, nullables. `activerecord_showcase.dproj` uses FireDAC, `activerecord_showcase_unidac.dproj` the same code on Devart UniDAC (only `ConnectionConfigU` differs, `USE_UNIDAC`) |
 | `articles_crud_server` | Articles CRUD server (pairs with clients below) |
 | `articles_crud_vcl_client` | VCL client for articles CRUD |
 | `articles_crud_vcl_client_api_binder` | VCL client with automatic API binding |

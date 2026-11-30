@@ -134,6 +134,8 @@ unittests/general/TestClient/bin64/sqlitetest.db
 unittests/general/TestClient/bin64/firebirdtest2.fdb
 unittests/general/TestClient/bin64/firebirdtest.fdb
 unittests/general/TestClient/bin32/sqlitetest.db
+unittests/general/TestClient/bin32/activerecordtest_unidac*.db
+unittests/general/TestClient/bin64/activerecordtest_unidac*.db
 unittests/general/TestClient/bin32/firebirdtest2.fdb
 unittests/general/TestClient/bin32/firebirdtest.fdb
 samples/WineCellarSample/winecellarclient_mobile/Android64/

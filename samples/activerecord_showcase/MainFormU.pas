@@ -157,7 +157,7 @@ uses
   MVCFramework.Validation,
   MVCFramework.Commons,
   System.Math,
-  FDConnectionConfigU,
+  ConnectionConfigU,
   EngineChoiceFormU,
   System.Rtti;
 
@@ -506,7 +506,7 @@ begin
 
   {
   //if underlying field is not null, it is loaded as usual
-  TMVCActiveRecord.CurrentConnection.ExecSQL('update customers set code = ''XYZ'' where id = ?', [lID]);
+  TMVCActiveRecord.ExecSQL('update customers set code = ''XYZ'' where id = ?', [lID]);
   lCustomer := TMVCActiveRecord.GetByPK<TCustomerWithReadOnlyFields>(lID);
   try
     Assert('XYZ' = lCustomer.Code);
@@ -1004,7 +1004,7 @@ begin
              lCustomer: TCustomer;
              I: Integer;
            begin
-             ActiveRecordConnectionsRegistry.AddDefaultConnection(CON_DEF_NAME);
+             AddDefaultConnectionForThisThread;
              try
                lCustomer := TCustomer.Create;
                try
@@ -2140,12 +2140,12 @@ var
   lCustomer: TCustomer;
   lID: Integer;
   lTestNote: string;
-  lConn: TFDConnection;
+  lConn: TCustomConnection;
 begin
   Log('** Use Explicit Connection');
-  lConn := TFDConnection.Create(nil);
+  // a connection of the library in use (FireDAC or UniDAC), from the same connection definition
+  lConn := ActiveRecordConnectionsRegistry.CreateConnection(CON_DEF_NAME);
   try
-    lConn.ConnectionDefName := CON_DEF_NAME;
     lCustomer := TCustomer.Create(lConn);
     try
       Log('Entity ' + TCustomer.ClassName + ' is mapped to table ' + lCustomer.TableName);
@@ -2208,7 +2208,7 @@ begin
   end;
 
   //if underlying field is not null, it is loaded as usual
-  TMVCActiveRecord.CurrentConnection.ExecSQL('update customers set code = ''XYZ'' where id = ?', [lID]);
+  TMVCActiveRecord.ExecSQL('update customers set code = ''XYZ'' where id = ?', [lID]);
   lCustomer := TMVCActiveRecord.GetByPK<TCustomerWithReadOnlyFields>(lID);
   try
     Assert('XYZ' = lCustomer.Code);
@@ -2556,44 +2556,8 @@ begin
     Close;
     Exit;
   end;
-  case lEngine of
-    TRDBMSEngine.PostgreSQL:
-      begin
-        FDConnectionConfigU.CreatePostgresqlPrivateConnDef(True);
-      end;
-    TRDBMSEngine.Firebird:
-      begin
-        FDConnectionConfigU.CreateFirebirdPrivateConnDef(True);
-      end;
-    TRDBMSEngine.Interbase:
-      begin
-        FDConnectionConfigU.CreateInterbasePrivateConnDef(True);
-      end;
-    TRDBMSEngine.MySQL:
-      begin
-        FDConnectionConfigU.CreateMySQLPrivateConnDef(True);
-      end;
-    TRDBMSEngine.MariaDB:
-      begin
-        FDConnectionConfigU.CreateMySQLPrivateConnDef(True);
-      end;
-    TRDBMSEngine.SQLite:
-      begin
-        FDConnectionConfigU.CreateSqlitePrivateConnDef(True);
-      end;
-    TRDBMSEngine.MSSQLServer:
-      begin
-        FDConnectionConfigU.CreateMSSQLServerPrivateConnDef(True);
-      end;
-    TRDBMSEngine.Oracle:
-      begin
-        FDConnectionConfigU.CreateOraclePrivateConnDef(True);
-      end;
-  else
-    raise Exception.Create('Unknown RDBMS');
-  end;
-
-  ActiveRecordConnectionsRegistry.AddDefaultConnection(FDConnectionConfigU.CON_DEF_NAME);
+  SetupConnection(lEngine);
+  Caption := Caption + ' [' + TMVCActiveRecord.CurrentARConnection.ConnectionObject.ClassName + ']';
   Caption := Caption + ' (Curr Backend: ' + ActiveRecordConnectionsRegistry.GetCurrentBackend + ')';
 {$IFDEF USE_SEQUENCES}
   Caption := Caption + ' USE_SEQUENCES';
@@ -3260,7 +3224,6 @@ const
   // swallowed exception cluttering the IDE debugger.
   DDL_DROP_IF_EXISTS = 'DROP TABLE IF EXISTS audit_demo';
 var
-  lConn: TFDConnection;
   lTimestampType: string;
   lDDLCreate: string;
 begin
@@ -3291,21 +3254,17 @@ begin
     '  updated_by  VARCHAR(100)' +
     ')';
 
-  lConn := TMVCActiveRecord.CurrentConnection;
-  lConn.ExecSQL(DDL_DROP_IF_EXISTS);
-  lConn.ExecSQL(lDDLCreate);
+  TMVCActiveRecord.ExecSQL(DDL_DROP_IF_EXISTS);
+  TMVCActiveRecord.ExecSQL(lDDLCreate);
 end;
 
 procedure TMainForm.SetupCompositeKeyDemoTable;
 const
   DDL_DROP_IF_EXISTS = 'DROP TABLE IF EXISTS order_items';
-var
-  lConn: TFDConnection;
 begin
-  lConn := TMVCActiveRecord.CurrentConnection;
-  lConn.ExecSQL(DDL_DROP_IF_EXISTS);
+  TMVCActiveRecord.ExecSQL(DDL_DROP_IF_EXISTS);
   // Table-level PRIMARY KEY(a, b) is portable across the supported backends.
-  lConn.ExecSQL(
+  TMVCActiveRecord.ExecSQL(
     'CREATE TABLE order_items (' +
     '  order_id   INTEGER NOT NULL, ' +
     '  product_id INTEGER NOT NULL, ' +
@@ -3336,8 +3295,8 @@ begin
     '  deleted_at  ' + lTimestampType +
     ')';
 
-  TMVCActiveRecord.CurrentConnection.ExecSQL(DDL_DROP_IF_EXISTS);
-  TMVCActiveRecord.CurrentConnection.ExecSQL(lDDLCreate);
+  TMVCActiveRecord.ExecSQL(DDL_DROP_IF_EXISTS);
+  TMVCActiveRecord.ExecSQL(lDDLCreate);
 end;
 
 function TMainForm.SetupRefreshDemoTable: Boolean;
@@ -3395,8 +3354,8 @@ begin
     '  ' + lComputedCol +
     ')';
 
-  TMVCActiveRecord.CurrentConnection.ExecSQL(DDL_DROP_IF_EXISTS);
-  TMVCActiveRecord.CurrentConnection.ExecSQL(lDDLCreate);
+  TMVCActiveRecord.ExecSQL(DDL_DROP_IF_EXISTS);
+  TMVCActiveRecord.ExecSQL(lDDLCreate);
   Result := True;
 end;
 

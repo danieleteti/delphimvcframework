@@ -17,7 +17,7 @@ uses
   MVCFramework.RQL.AST2SQLite in '..\..\sources\MVCFramework.RQL.AST2SQLite.pas',
   MVCFramework.SQLGenerators.MSSQL in '..\..\sources\MVCFramework.SQLGenerators.MSSQL.pas',
   MVCFramework.SQLGenerators.Interbase in '..\..\sources\MVCFramework.SQLGenerators.Interbase.pas',
-  FDConnectionConfigU in '..\activerecord_showcase\FDConnectionConfigU.pas',
+  ConnectionConfigU in '..\activerecord_showcase\ConnectionConfigU.pas',
   EngineChoiceFormU in '..\activerecord_showcase\EngineChoiceFormU.pas',
   EntitiesU in '..\activerecord_showcase\EntitiesU.pas';
 

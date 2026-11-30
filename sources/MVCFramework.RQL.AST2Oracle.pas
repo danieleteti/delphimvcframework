@@ -43,6 +43,7 @@ type
     function RQLLimitToSQL(const aRQLLimit: TRQLLimit): string;
     function RQLWhereToSQL(const aRQLWhere: TRQLWhere): string;
     function RQLLogicOperatorToSQL(const aRQLFIlter: TRQLLogicOperator): string;
+    function TryDateTimeLiteral(const aRQLFIlter: TRQLFilter; out aLiteral: string): Boolean;
   protected
     function RQLCustom2SQL(const aRQLCustom: TRQLCustom): string; override;
   end;
@@ -50,7 +51,8 @@ type
 implementation
 
 uses
-  System.SysUtils;
+  System.SysUtils,
+  MVCFramework.Serializer.Commons;
 
 function TRQLOracleCompiler.RQLCustom2SQL(
   const aRQLCustom: TRQLCustom): string;
@@ -74,7 +76,10 @@ var
   lValue, lDBFieldName: string;
 begin
   if (aRQLFIlter.RightValueType = vtString) and not(aRQLFIlter.Token in [tkContains, tkStarts]) then
-    lValue := aRQLFIlter.OpRight.QuotedString('''')
+  begin
+    if not TryDateTimeLiteral(aRQLFIlter, lValue) then
+      lValue := aRQLFIlter.OpRight.QuotedString('''');
+  end
   else if aRQLFIlter.RightValueType = vtBoolean then
   begin
     // Oracle has no native BOOLEAN column type - use 1/0
@@ -148,6 +153,38 @@ begin
         end;
       end;
   end;
+end;
+
+function TRQLOracleCompiler.TryDateTimeLiteral(const aRQLFIlter: TRQLFilter; out aLiteral: string): Boolean;
+const
+  // ':' would become the locale's time separator in FormatDateTime
+  ORACLE_TIMESTAMP_FORMAT = 'yyyy-mm-dd hh":"nn":"ss.zzz';
+var
+  lTypeName: string;
+begin
+  { Oracle reads a bare string compared with a DATE/TIMESTAMP through
+    NLS_DATE_FORMAT (ORA-01843 on an ISO date), so a date/time field gets a
+    typed literal. A time is stored as a TIMESTAMP on 1899-12-30, the date
+    part of a TTime, which is what formatting the parsed value yields. }
+  Result := False;
+  lTypeName := GetFieldTypeName(aRQLFIlter.OpLeft);
+  try
+    if SameText(lTypeName, 'TDate') or SameText(lTypeName, 'NullableTDate') then
+      aLiteral := 'DATE ''' + FormatDateTime('yyyy-mm-dd', ISODateToDate(aRQLFIlter.OpRight)) + ''''
+    else if SameText(lTypeName, 'TDateTime') or SameText(lTypeName, 'NullableTDateTime') then
+      aLiteral := 'TIMESTAMP ''' + FormatDateTime(ORACLE_TIMESTAMP_FORMAT,
+        ISOTimeStampToDateTime(aRQLFIlter.OpRight)) + ''''
+    else if SameText(lTypeName, 'TTime') or SameText(lTypeName, 'NullableTTime') then
+      aLiteral := 'TIMESTAMP ''' + FormatDateTime(ORACLE_TIMESTAMP_FORMAT,
+        ISOTimeToTime(aRQLFIlter.OpRight)) + ''''
+    else
+      Exit;
+  except
+    // not an ISO value: leave it to Oracle as a plain string, as before
+    on Exception do
+      Exit;
+  end;
+  Result := True;
 end;
 
 function TRQLOracleCompiler.RQLLimitToSQL(const aRQLLimit: TRQLLimit): string;

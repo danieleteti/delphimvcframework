@@ -633,6 +633,7 @@ type
     InstanceFieldName: string;
     DatabaseFieldName: string;
     Alias: String; // allows to use "MVCNameAs" attribute in RQL queries
+    FieldTypeName: String; // Delphi type of the field (e.g. TDate), '' when unknown
   end;
 
   TMVCCustomRouter = class abstract

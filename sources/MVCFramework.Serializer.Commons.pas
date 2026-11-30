@@ -1380,7 +1380,11 @@ begin
             begin
               if TypeInfo(TGUID) = aRTTIField.FieldType.Handle then
               begin
-                aRTTIField.SetValue(AObject, TValue.From<TGUID>(StringToGUID(AField.AsString)));
+                // NULL or '' in a text column: the empty GUID, as a NULL ftGuid field gives
+                if AField.IsNull or AField.AsString.IsEmpty then
+                  aRTTIField.SetValue(AObject, TValue.From<TGUID>(TGUID.Empty))
+                else
+                  aRTTIField.SetValue(AObject, TValue.From<TGUID>(StringToGUID(AField.AsString)));
               end
               else
               begin
@@ -1403,6 +1407,25 @@ begin
                 lInternalStream.Write(lStrValue, Length(lStrValue));
                 lInternalStream.Position := 0;
               end;
+            end;
+          // a numeric column a driver reports as text (UniDAC on SQLite: "NUMERIC (18, 4)")
+          tkFloat:
+            begin
+              if AField.IsNull or AField.AsString.IsEmpty then
+                lStrValue := '0'
+              else
+                lStrValue := AField.AsString;
+              if aRTTIField.FieldType.Handle = TypeInfo(Currency) then
+                aRTTIField.SetValue(AObject, TValue.From<Currency>(StrToCurr(lStrValue, TFormatSettings.Invariant)))
+              else
+                aRTTIField.SetValue(AObject, StrToFloat(lStrValue, TFormatSettings.Invariant));
+            end;
+          tkInteger, tkInt64:
+            begin
+              if AField.IsNull or AField.AsString.IsEmpty then
+                aRTTIField.SetValue(AObject, 0)
+              else
+                aRTTIField.SetValue(AObject, StrToInt64(AField.AsString));
             end
         else
           begin
@@ -1457,6 +1480,9 @@ begin
           it as an integer when that is what the entity declares. }
         if aRTTIField.FieldType.TypeKind in [tkInteger, tkInt64] then
           aRTTIField.SetValue(AObject, AField.AsLargeInt)
+        // Oracle BOOLEAN read by a pre-23 client arrives as NUMBER
+        else if aRTTIField.FieldType.Handle = TypeInfo(Boolean) then
+          aRTTIField.SetValue(AObject, AField.AsInteger <> 0)
         else
           aRTTIField.SetValue(AObject, BCDtoCurrency(AField.AsBCD));
       end;
@@ -1481,7 +1507,7 @@ begin
       begin
         aRTTIField.SetValue(AObject, AField.AsBoolean);
       end;
-    ftMemo, ftWideMemo:
+    ftMemo, ftWideMemo, ftOraClob:
       begin
         case aRTTIField.FieldType.TypeKind of
           tkString, tkUString:
@@ -1491,6 +1517,8 @@ begin
                 aRTTIField.SetValue(AObject, TMemoField(AField).AsWideString)
               else if AField.DataType = ftWideMemo then
                 aRTTIField.SetValue(AObject, TWideMemoField(AField).AsWideString)
+              else if AField.DataType = ftOraClob then
+                aRTTIField.SetValue(AObject, AField.AsWideString)
               else
               begin
                 //https://github.com/danieleteti/delphimvcframework/issues/490 (24 nov 2022)
@@ -1528,7 +1556,11 @@ begin
             begin
               if TypeInfo(TGUID) = aRTTIField.FieldType.Handle then
               begin
-                aRTTIField.SetValue(AObject, TValue.From<TGUID>(StringToGUID(AField.AsString)));
+                // NULL or '' in a text column: the empty GUID, as a NULL ftGuid field gives
+                if AField.IsNull or AField.AsString.IsEmpty then
+                  aRTTIField.SetValue(AObject, TValue.From<TGUID>(TGUID.Empty))
+                else
+                  aRTTIField.SetValue(AObject, TValue.From<TGUID>(StringToGUID(AField.AsString)));
               end
               else
               begin
@@ -1555,14 +1587,20 @@ begin
         { Same as ftFMTBcd above: a scale-0 decimal is an integer. }
         if aRTTIField.FieldType.TypeKind in [tkInteger, tkInt64] then
           aRTTIField.SetValue(AObject, AField.AsLargeInt)
+        else if aRTTIField.FieldType.Handle = TypeInfo(Boolean) then
+          aRTTIField.SetValue(AObject, AField.AsInteger <> 0)
         else
           aRTTIField.SetValue(AObject, BCDtoCurrency(AField.AsBCD));
       end;
     ftFloat, ftSingle:
       begin
-        aRTTIField.SetValue(AObject, AField.AsFloat);
+        // an integer column a driver reports as a float (UniDAC on Oracle: NUMBER(19))
+        if aRTTIField.FieldType.TypeKind in [tkInteger, tkInt64] then
+          aRTTIField.SetValue(AObject, AField.AsLargeInt)
+        else
+          aRTTIField.SetValue(AObject, AField.AsFloat);
       end;
-    ftBlob:
+    ftBlob, ftOraBlob:
       begin
         lInternalStream := aRTTIField.GetValue(AObject).AsObject as TStream;
         if AField.IsNull then

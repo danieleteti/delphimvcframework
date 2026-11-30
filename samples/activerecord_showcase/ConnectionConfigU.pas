@@ -1,10 +1,25 @@
-﻿unit FDConnectionConfigU;
+unit ConnectionConfigU;
+
+// The database connections of the ActiveRecord samples: FireDAC connection definitions only.
+// The library that opens them is chosen by the .dpr: FireDAC by default, UniDAC when it calls
+// ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac') (activerecord_showcase_unidac.dpr).
 
 interface
+
+type
+  TRDBMSEngine = (PostgreSQL, Firebird, Interbase, MSSQLServer, MySQL, MariaDB, SQLite, Oracle);
 
 const
   CON_DEF_NAME = 'MyConnX';
 
+/// <summary>Registers the default ActiveRecord connection of the main thread.</summary>
+procedure SetupConnection(const aEngine: TRDBMSEngine);
+/// <summary>Registers the default ActiveRecord connection of the calling (worker) thread.</summary>
+procedure AddDefaultConnectionForThisThread;
+/// <summary>Registers a second connection to the same database under aName.</summary>
+procedure AddNamedConnection(const aName: string);
+
+// FireDAC connection definitions (CON_DEF_NAME), also used by other samples
 procedure CreateFirebirdPrivateConnDef(AIsPooled: boolean);
 procedure CreateInterbasePrivateConnDef(AIsPooled: boolean);
 procedure CreateMySQLPrivateConnDef(AIsPooled: boolean);
@@ -22,9 +37,47 @@ uses
   FireDAC.Comp.Client,
   FireDAC.Moni.Base,
   FireDAC.Moni.FlatFile,
-  FireDAC.Stan.Intf
-  ;
+  FireDAC.Stan.Intf,
+  MVCFramework.ActiveRecord;
 
+const
+  {
+    docker run --name mariadb --detach --env MARIADB_USER=root --env MARIADB_PASSWORD=root --env MARIADB_ROOT_PASSWORD=root -p 3306:3306 mariadb:latest
+    docker run --name mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -d mysql:oraclelinux9 --default-authentication-plugin=mysql_native_password
+  }
+  MYSQL_SERVER = 'localhost';
+  MYSQL_DATABASE = 'activerecorddb';
+  MYSQL_USER = 'root';
+  MYSQL_PASSWORD = 'root';
+  {
+    docker run -e "ACCEPT_EULA=Y" -e "SA_PASSWORD=!SA_password!" -p 1433:1433 -d mcr.microsoft.com/mssql/server:2019-latest
+  }
+  MSSQL_SERVER = 'localhost';
+  MSSQL_DATABASE = 'activerecorddb';
+  MSSQL_USER = 'sa';
+  MSSQL_PASSWORD = '8v0lant3';
+  PG_SERVER = 'localhost';
+  PG_DATABASE = 'activerecorddb';
+  PG_USER = 'postgres';
+  PG_PASSWORD = 'postgres';
+  FB_SERVER = 'localhost';
+  FB_USER = 'sysdba';
+  FB_PASSWORD = 'masterkey';
+
+function FirebirdDatabase: string;
+begin
+  Result := TPath.GetFullPath(TPath.Combine('..\..', 'data\ACTIVERECORDDB.FDB'));
+end;
+
+function InterbaseDatabase: string;
+begin
+  Result := TPath.GetFullPath(TPath.Combine('..\..', 'data\ACTIVERECORDDB.IB'));
+end;
+
+function SQLiteDatabase: string;
+begin
+  Result := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), '..\..\data\activerecorddb.db');
+end;
 
 var
   gFlatFileMonitor: TFDMoniFlatFileClientLink = nil;
@@ -33,18 +86,13 @@ procedure CreateMySQLPrivateConnDef(AIsPooled: boolean);
 var
   LParams: TStringList;
 begin
-  {
-    docker run --name mariadb --detach --env MARIADB_USER=root --env MARIADB_PASSWORD=root --env MARIADB_ROOT_PASSWORD=root -p 3306:3306 mariadb:latest
-    docker run --name mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -d mysql:oraclelinux9 --default-authentication-plugin=mysql_native_password
-  }
-
   LParams := TStringList.Create;
   try
-    LParams.Add('Database=activerecorddb');
+    LParams.Add('Database=' + MYSQL_DATABASE);
     LParams.Add('Protocol=TCPIP');
-    LParams.Add('Server=localhost');
-    LParams.Add('User_Name=root');
-    LParams.Add('Password=root');
+    LParams.Add('Server=' + MYSQL_SERVER);
+    LParams.Add('User_Name=' + MYSQL_USER);
+    LParams.Add('Password=' + MYSQL_PASSWORD);
     LParams.Add('TinyIntFormat=Boolean'); { it's the default }
     LParams.Add('CharacterSet=utf8mb4'); // not utf8!!
     LParams.Add('MonitorBy=FlatFile');
@@ -67,10 +115,6 @@ procedure CreateMSSQLServerPrivateConnDef(AIsPooled: boolean);
 var
   LParams: TStringList;
 begin
-  {
-    docker run -e "ACCEPT_EULA=Y" -e "SA_PASSWORD=!SA_password!" -p 1433:1433 -d mcr.microsoft.com/mssql/server:2019-latest
-  }
-
   // [ACTIVERECORDB_SQLSERVER]
   // Database=activerecorddb
   // OSAuthent=Yes
@@ -80,10 +124,10 @@ begin
 
   LParams := TStringList.Create;
   try
-    LParams.Add('Server=localhost');
-    LParams.Add('Database=activerecorddb');
-    LParams.Add('User_Name=sa');
-    LParams.Add('Password=8v0lant3');
+    LParams.Add('Server=' + MSSQL_SERVER);
+    LParams.Add('Database=' + MSSQL_DATABASE);
+    LParams.Add('User_Name=' + MSSQL_USER);
+    LParams.Add('Password=' + MSSQL_PASSWORD);
     LParams.Add('MetaDefSchema=dbo');
     LParams.Add('ExtendedMetadata=True');
     LParams.Add('OSAuthent=No');
@@ -116,19 +160,17 @@ begin
   raise Exception.Create('Demo still not implemented for Oracle');
 end;
 
-
 procedure CreateFirebirdPrivateConnDef(AIsPooled: boolean);
 var
   LParams: TStringList;
 begin
   LParams := TStringList.Create;
   try
-    LParams.Add('Database=' + TPath.GetFullPath(TPath.Combine('..\..',
-      'data\ACTIVERECORDDB.FDB')));
+    LParams.Add('Database=' + FirebirdDatabase);
     LParams.Add('Protocol=TCPIP');
-    LParams.Add('Server=localhost');
-    LParams.Add('User_Name=sysdba');
-    LParams.Add('Password=masterkey');
+    LParams.Add('Server=' + FB_SERVER);
+    LParams.Add('User_Name=' + FB_USER);
+    LParams.Add('Password=' + FB_PASSWORD);
     LParams.Add('CharacterSet=UTF8');
     if AIsPooled then
     begin
@@ -151,12 +193,11 @@ var
 begin
   LParams := TStringList.Create;
   try
-    LParams.Add('Database=' + TPath.GetFullPath(TPath.Combine('..\..',
-      'data\ACTIVERECORDDB.IB')));
+    LParams.Add('Database=' + InterbaseDatabase);
     LParams.Add('Protocol=TCPIP');
-    LParams.Add('Server=localhost');
-    LParams.Add('User_Name=sysdba');
-    LParams.Add('Password=masterkey');
+    LParams.Add('Server=' + FB_SERVER);
+    LParams.Add('User_Name=' + FB_USER);
+    LParams.Add('Password=' + FB_PASSWORD);
     LParams.Add('CharacterSet=UTF8');
     if AIsPooled then
     begin
@@ -179,11 +220,11 @@ var
 begin
   LParams := TStringList.Create;
   try
-    LParams.Add('Database=activerecorddb');
+    LParams.Add('Database=' + PG_DATABASE);
     LParams.Add('Protocol=TCPIP');
-    LParams.Add('Server=localhost');
-    LParams.Add('User_Name=postgres');
-    LParams.Add('Password=postgres');
+    LParams.Add('Server=' + PG_SERVER);
+    LParams.Add('User_Name=' + PG_USER);
+    LParams.Add('Password=' + PG_PASSWORD);
     LParams.Add('MonitorBy=FlatFile');
 
     // https://quality.embarcadero.com/browse/RSP-19755?jql=text%20~%20%22firedac%20guid%22
@@ -206,13 +247,10 @@ end;
 procedure CreateSqlitePrivateConnDef(AIsPooled: boolean);
 var
   LParams: TStringList;
-  lFName: string;
 begin
   LParams := TStringList.Create;
   try
-    lFName := TPath.Combine(TPath.GetDirectoryName(ParamStr(0)),
-      '..\..\data\activerecorddb.db');
-    LParams.Add('Database=' + lFName);
+    LParams.Add('Database=' + SQLiteDatabase);
     LParams.Add('StringFormat=Unicode');
     if AIsPooled then
     begin
@@ -227,6 +265,39 @@ begin
   finally
     LParams.Free;
   end;
+end;
+
+procedure SetupConnection(const aEngine: TRDBMSEngine);
+begin
+  case aEngine of
+    TRDBMSEngine.PostgreSQL:
+      CreatePostgresqlPrivateConnDef(True);
+    TRDBMSEngine.Firebird:
+      CreateFirebirdPrivateConnDef(True);
+    TRDBMSEngine.Interbase:
+      CreateInterbasePrivateConnDef(True);
+    TRDBMSEngine.MySQL, TRDBMSEngine.MariaDB:
+      CreateMySQLPrivateConnDef(True);
+    TRDBMSEngine.SQLite:
+      CreateSqlitePrivateConnDef(True);
+    TRDBMSEngine.MSSQLServer:
+      CreateMSSQLServerPrivateConnDef(True);
+    TRDBMSEngine.Oracle:
+      CreateOraclePrivateConnDef(True);
+  else
+    raise Exception.Create('Unknown RDBMS');
+  end;
+  AddDefaultConnectionForThisThread;
+end;
+
+procedure AddDefaultConnectionForThisThread;
+begin
+  ActiveRecordConnectionsRegistry.AddDefaultConnection(CON_DEF_NAME);
+end;
+
+procedure AddNamedConnection(const aName: string);
+begin
+  ActiveRecordConnectionsRegistry.AddConnection(aName, CON_DEF_NAME);
 end;
 
 initialization

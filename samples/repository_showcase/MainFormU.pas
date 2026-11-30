@@ -90,7 +90,7 @@ uses
   MVCFramework.ActiveRecord,
   MVCFramework.Logger,
   System.Generics.Collections,
-  FDConnectionConfigU,
+  ConnectionConfigU,
   EngineChoiceFormU,
   Data.DB,
   FireDAC.Comp.Client,
@@ -388,7 +388,7 @@ begin
   // Create a custom connection
   lConnection := TFDConnection.Create(nil);
   try
-    lConnection.ConnectionDefName := FDConnectionConfigU.CON_DEF_NAME;
+    lConnection.ConnectionDefName := ConnectionConfigU.CON_DEF_NAME;
     lConnection.Connected := True;
 
     // Create repository with custom connection
@@ -419,22 +419,22 @@ begin
 
   case lEngine of
     TRDBMSEngine.PostgreSQL:
-      FDConnectionConfigU.CreatePostgresqlPrivateConnDef(True);
+      ConnectionConfigU.CreatePostgresqlPrivateConnDef(True);
     TRDBMSEngine.Firebird:
-      FDConnectionConfigU.CreateFirebirdPrivateConnDef(True);
+      ConnectionConfigU.CreateFirebirdPrivateConnDef(True);
     TRDBMSEngine.Interbase:
-      FDConnectionConfigU.CreateInterbasePrivateConnDef(True);
+      ConnectionConfigU.CreateInterbasePrivateConnDef(True);
     TRDBMSEngine.MSSQLServer:
-      FDConnectionConfigU.CreateMSSQLServerPrivateConnDef(True);
+      ConnectionConfigU.CreateMSSQLServerPrivateConnDef(True);
     TRDBMSEngine.MySQL, TRDBMSEngine.MariaDB:
-      FDConnectionConfigU.CreateMySQLPrivateConnDef(True);
+      ConnectionConfigU.CreateMySQLPrivateConnDef(True);
     TRDBMSEngine.SQLite:
-      FDConnectionConfigU.CreateSqlitePrivateConnDef(True);
+      ConnectionConfigU.CreateSqlitePrivateConnDef(True);
   else
     raise Exception.Create('Unknown RDBMS');
   end;
 
-  ActiveRecordConnectionsRegistry.AddDefaultConnection(FDConnectionConfigU.CON_DEF_NAME);
+  ActiveRecordConnectionsRegistry.AddDefaultConnection(ConnectionConfigU.CON_DEF_NAME);
   Caption := Caption + ' (Curr Backend: ' + ActiveRecordConnectionsRegistry.GetCurrentBackend + ')';
   LoadSampleData;
 end;

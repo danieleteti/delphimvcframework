@@ -4,7 +4,7 @@ uses
   Vcl.Forms,
   MainFormU in 'MainFormU.pas' {MainForm},
   EntitiesU in 'EntitiesU.pas',
-  FDConnectionConfigU in 'FDConnectionConfigU.pas',
+  ConnectionConfigU in 'ConnectionConfigU.pas',
   MVCFramework.RQL.AST2FirebirdSQL in '..\..\sources\MVCFramework.RQL.AST2FirebirdSQL.pas',
   MVCFramework.SQLGenerators.MySQL in '..\..\sources\MVCFramework.SQLGenerators.MySQL.pas',
   MVCFramework.SQLGenerators.Firebird in '..\..\sources\MVCFramework.SQLGenerators.Firebird.pas',

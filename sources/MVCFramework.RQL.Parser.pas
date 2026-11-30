@@ -90,8 +90,13 @@ type
   TRQLCompiler = class abstract
   private
     fMapping: TMVCFieldsMapping;
+    function FindFieldMap(const RQLPropertyName: string; out aFieldMap: TMVCFieldMap): Boolean;
   protected
     function GetDatabaseFieldName(const RQLPropertyName: string; const UsePropertyNameIfAttributeDoesntExists: Boolean = False): string;
+    /// <summary>Delphi type name of the entity field an RQL name refers to
+    /// (e.g. 'TDate', 'NullableTDateTime'); '' when the mapping does not know
+    /// the name or carries no type.</summary>
+    function GetFieldTypeName(const RQLPropertyName: string): string;
     function QuoteStringArray(const aStringArray: TArray<string>): TArray<string>; virtual;
     function RQLCustom2SQL(const aRQLCustom: TRQLCustom): string; virtual; abstract;
     procedure AdjustAST(const aRQLAST: TRQLAbstractSyntaxTree); virtual;
@@ -1324,7 +1329,6 @@ function TRQLCompiler.GetDatabaseFieldName(
   const RQLPropertyName: string; const UsePropertyNameIfAttributeDoesntExists: Boolean): string;
 var
   lField: TMVCFieldMap;
-  lRQLProperty: string;
 begin
 
   if Length(fMapping) = 0 then
@@ -1334,19 +1338,8 @@ begin
     Exit;
   end;
 
-  lRQLProperty := RQLPropertyName.ToLower;
-  for lField in fMapping do
-  begin
-    if lField.InstanceFieldName = lRQLProperty then
-      Exit(GetFieldNameForSQL(lField.DatabaseFieldName));
-  end;
-
-  //if no propert foundwith this name, let's look in the aliases
-  for lField in fMapping do
-  begin
-    if SameText(lField.Alias, lRQLProperty) then
-      Exit(GetFieldNameForSQL(lField.DatabaseFieldName));
-  end;
+  if FindFieldMap(RQLPropertyName, lField) then
+    Exit(GetFieldNameForSQL(lField.DatabaseFieldName));
 
 
   if UsePropertyNameIfAttributeDoesntExists and AllowUnmappedRQLFields then
@@ -1361,6 +1354,44 @@ begin
   else
     raise ERQLException.CreateFmt('Property %s does not exist or is transient and cannot be used in RQL',
       [RQLPropertyName]);
+end;
+
+function TRQLCompiler.FindFieldMap(const RQLPropertyName: string; out aFieldMap: TMVCFieldMap): Boolean;
+var
+  lField: TMVCFieldMap;
+  lRQLProperty: string;
+begin
+  Result := True;
+  lRQLProperty := RQLPropertyName.ToLower;
+  for lField in fMapping do
+  begin
+    if lField.InstanceFieldName = lRQLProperty then
+    begin
+      aFieldMap := lField;
+      Exit;
+    end;
+  end;
+
+  //if no propert foundwith this name, let's look in the aliases
+  for lField in fMapping do
+  begin
+    if SameText(lField.Alias, lRQLProperty) then
+    begin
+      aFieldMap := lField;
+      Exit;
+    end;
+  end;
+  Result := False;
+end;
+
+function TRQLCompiler.GetFieldTypeName(const RQLPropertyName: string): string;
+var
+  lField: TMVCFieldMap;
+begin
+  if FindFieldMap(RQLPropertyName, lField) then
+    Result := lField.FieldTypeName
+  else
+    Result := '';
 end;
 
 function TRQLCompiler.GetFieldNameForSQL(const FieldName: string): string;
