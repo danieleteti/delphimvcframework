@@ -1,2 +1,2 @@
 const
-  DMVCFRAMEWORK_VERSION = '3.5.0-silicon-rc10';
+  DMVCFRAMEWORK_VERSION = '3.5.0-silicon-rc11';
