@@ -156,6 +156,8 @@ type
     [Test]
     procedure TestPartitioningCRUD;
     [Test]
+    procedure TestPartitioningInsertIntegerPartition;
+    [Test]
     procedure TestPartitioningSelectByWhere;
     [Test]
     procedure TestPartitioningSelectByRQL;
@@ -498,7 +500,7 @@ implementation
 
 uses
   System.Classes, System.IOUtils, BOs, MVCFramework.ActiveRecord, MVCFramework.ActiveRecord.Connection,
-  System.SysUtils, System.Rtti, System.Threading, System.Generics.Collections, Data.DB,
+  System.SysUtils, System.Rtti, System.Threading, System.Generics.Collections, Data.DB, System.Variants,
   System.DateUtils, System.SyncObjs, System.RegularExpressions,
   FireDAC.Stan.Intf, ShellAPI, Winapi.Windows, MVCFramework.Logger,
   MVCFramework.Nullables, MVCFramework.Validation, MVCFramework.Repository,
@@ -2218,6 +2220,25 @@ begin
   Assert.AreEqual(Int64(0), TMVCActiveRecord.Count<TNewYorkBasedCustomer>('gt(rating,4)'));
   Assert.AreEqual(Int64(0), TMVCActiveRecord.Count<TNewYorkBasedCustomer>('contains(CompanyName,"a")'));
   Assert.AreEqual(Int64(1), TMVCActiveRecord.Count<TNewYorkBasedCustomer>('contains(CompanyName,"h")'));
+end;
+
+procedure TTestActiveRecordBase.TestPartitioningInsertIntegerPartition;
+var
+  lCustomer: TCustomerR5;
+  lID: Integer;
+begin
+  // the integer partition value is bound as an integer: PostgreSQL refuses a varchar for an integer column
+  TMVCActiveRecord.DeleteAll(TCustomer);
+  lCustomer := TCustomerR5.Create;
+  try
+    lCustomer.CompanyName := 'bit Time Professionals';
+    lCustomer.Insert;
+    lID := lCustomer.ID;
+  finally
+    lCustomer.Free;
+  end;
+  Assert.AreEqual(Int64(1), TMVCActiveRecord.Count<TCustomerR5>);
+  Assert.AreEqual('5', VarToStr(TMVCActiveRecord.GetScalar('SELECT rating FROM customers WHERE id = ?', [lID])));
 end;
 
 procedure TTestActiveRecordBase.TestPartitioningCRUD;

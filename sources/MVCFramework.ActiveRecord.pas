@@ -2235,8 +2235,8 @@ begin
         lPar := lCmd.Params.FindParam(SQLGenerator.GetParamNameForSQL(GetPartitionInfo.FieldNames[I]));
         if lPar <> nil then
         begin
-          if GetPartitionInfo.FieldTypes[I] = ftInteger then
-            lValue := StrToInt(GetPartitionInfo.FieldValues[I])
+          if GetPartitionInfo.FieldTypes[I] in [ftInteger, ftLargeint] then // the parser stores ftLargeint
+            lValue := StrToInt64(GetPartitionInfo.FieldValues[I])
           else
             lValue := GetPartitionInfo.FieldValues[I];
           MapTValueToParam(lValue, lPar);
