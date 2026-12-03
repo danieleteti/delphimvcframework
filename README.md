@@ -256,7 +256,7 @@ DelphiMVCFramework is proudly sponsored by:
 |---|---|
 | [Centro Software](https://www.centrosoftware.com) | ![Centro Software](docs/sponsorlogos/centrosoftware.png) |
 | [Delphi Studio ES](https://www.delphistudio.es) | ![Delphi Studio ES](docs/sponsorlogos/delphistudio.png) |
-| [DevArt](https://www.devart.com/dac.html) | ![DevArt](docs/sponsorlogos/devart.png) |
+| [Devart](https://www.devart.com/dac.html) | ![Devart](docs/sponsorlogos/devart.png) |
 | [Orion Law](https://orionlaw.com/) | ![Orion Law](docs/sponsorlogos/orionlaw.png) |
 | [Vivaticket](https://www.vivaticket.com/) | ![Vivaticket](docs/sponsorlogos/vivaticket.png) |
 
