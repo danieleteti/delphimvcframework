@@ -72,6 +72,8 @@ venv/
 releases/
 __pycache__/
 *.ini
+# the FireDAC connection definitions the ActiveRecord samples read from bin
+!samples/*/bin/FDConnectionDefs.ini
 *.bmp
 samples/renders/bin/uploadedfiles/
 samples/winecellarclient_mobile/Android/

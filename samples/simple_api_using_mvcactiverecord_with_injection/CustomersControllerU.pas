@@ -57,7 +57,7 @@ uses
 function TCustomersController.CreateCustomer(const Customer: TCustomer; CustomersService: ICustomersService): IMVCResponse;
 begin
   var lID := CustomersService.CreateCustomer(Customer);
-  Result := CreatedResponse('/api/customers/' + lID.ToString);
+  Result := CreatedResponse('/api/customers/' + TMVCSqids.IntToSqid(lID)); // the route takes a sqid
 end;
 
 function TCustomersController.GetCustomerByID(const ID: Integer; CustomersService: ICustomersService): IMVCResponse;

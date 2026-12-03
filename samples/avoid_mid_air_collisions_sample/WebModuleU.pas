@@ -27,6 +27,7 @@ implementation
 
 uses 
   MainControllerU,
+  ConnectionConfigU,
    
   System.IOUtils, 
   MVCFramework.Commons, 
@@ -81,7 +82,7 @@ begin
   //FMVC.AddMiddleware(TMVCCORSMiddleware.Create);
 
   // Simplifies TMVCActiveRecord connection definition
-  FMVC.AddMiddleware(TMVCActiveRecordMiddleware.Create('activerecorddb'));
+  FMVC.AddMiddleware(TMVCActiveRecordMiddleware.Create(CON_DEF_NAME));
 
 
   // Compression middleware must be the last in the chain, just before the ETag, if present.

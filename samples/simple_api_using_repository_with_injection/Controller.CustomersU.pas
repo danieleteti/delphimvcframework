@@ -62,7 +62,7 @@ end;
 function TCustomersController.CreateCustomer(const Customer: TCustomer): IMVCResponse;
 begin
   fCustomersRepository.Store(Customer);
-  Result := CreatedResponse('/api/customers/' + Customer.ID.Value.ToString);
+  Result := CreatedResponse('/api/customers/' + TMVCSqids.IntToSqid(Customer.ID.Value)); // the route takes a sqid
 end;
 
 function TCustomersController.DeleteCustomerByID(const ID: Integer): IMVCResponse;

@@ -120,6 +120,7 @@
         </DCCReference>
         <DCCReference Include="..\..\sources\MVCFramework.Utils.pas"/>
         <DCCReference Include="..\activerecord_restful_crud\Entities.pas"/>
+        <DCCReference Include="..\activerecord_showcase\ConnectionConfigU.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

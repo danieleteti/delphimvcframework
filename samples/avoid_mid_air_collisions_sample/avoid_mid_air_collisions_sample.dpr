@@ -22,8 +22,8 @@ uses
   FireDAC.Stan.Pool,
   FireDAC.Stan.Async,
   FireDAC.Phys,
-  FireDAC.Phys.MySQL,
-  FireDAC.Phys.MySQLDef,
+  FireDAC.Phys.PG,
+  FireDAC.Phys.PGDef,
   FireDAC.VCLUI.Wait,
   Data.DB,
   FireDAC.Comp.Client,
@@ -38,6 +38,7 @@ uses
   WebModuleU in 'WebModuleU.pas' {MyWebModule: TWebModule},
   MVCFramework.Utils in '..\..\sources\MVCFramework.Utils.pas',
   Entities in '..\activerecord_restful_crud\Entities.pas',
+  ConnectionConfigU in '..\activerecord_showcase\ConnectionConfigU.pas',
   MVCFramework.ActiveRecord;
 
 {$R *.res}
@@ -68,7 +69,7 @@ end;
 
 procedure LoadFakeData;
 begin
-  ActiveRecordConnectionsRegistry.AddDefaultConnection('activerecorddb');
+  ActiveRecordConnectionsRegistry.AddDefaultConnection(CON_DEF_NAME);
   try
     TMVCActiveRecord.DeleteAll(TPerson);
 
@@ -117,6 +118,7 @@ begin
     if WebRequestHandler <> nil then
       WebRequestHandler.WebModuleClass := WebModuleClass;
     WebRequestHandlerProc.MaxConnections := 1024;
+    CreatePostgresqlPrivateConnDef(True); // the activerecorddb database of activerecord_showcase
     LoadFakeData;
     RunServer(dotEnv.Env('dmvc.server.port', 8080));
   except
