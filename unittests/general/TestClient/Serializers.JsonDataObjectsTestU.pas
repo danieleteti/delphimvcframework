@@ -141,6 +141,8 @@ type
     [Test]
     procedure TestStreamingFastPathSkipsClassesWithTypeSerializer;
     [Test]
+    procedure TestStreamingFastPathSkipsPropertiesWithSerializationAttributes;
+    [Test]
     procedure TestSerializeDeserializeGuid;
     [Test]
     procedure TestSerializeDeserializeGuidSerializtionType;
@@ -256,6 +258,15 @@ uses
   MVCFramework.Serializer.JsonDataObjects.CustomTypes,
   MVCFramework.Commons, System.TypInfo, BOs, BusinessObjectsU,
   MVCFramework.Serializer.Streaming;
+
+type
+  TSqidsIDDTO = class
+  private
+    fID: Int64;
+  public
+    [MVCSerializeAsSqids]
+    property ID: Int64 read fID write fID;
+  end;
 
 const
   LINE_BREAK = #$A;
@@ -2278,6 +2289,36 @@ begin
   finally
     lStream.Free;
     lDict.Free;
+  end;
+end;
+
+procedure TMVCTestSerializerJsonDataObjects.TestStreamingFastPathSkipsPropertiesWithSerializationAttributes;
+var
+  lSqids: TSqidsIDDTO;
+  lEnums: TEntityWithEnums;
+  lStream: TMemoryStream;
+begin
+  // the streaming plan does not apply MVCSerializeAsSqids nor MVCEnumSerialization: the class goes to
+  // the serializer that does, or the id would leave as a plain integer
+  lStream := TMemoryStream.Create;
+  try
+    lSqids := TSqidsIDDTO.Create;
+    try
+      lSqids.ID := 1;
+      Assert.IsFalse(TMVCStreamingJsonSerializer.TryWriteObject(lSqids, lStream), 'MVCSerializeAsSqids');
+      Assert.Contains(fSerializer.SerializeObject(lSqids), '"' + TMVCSqids.IntToSqid(1) + '"');
+    finally
+      lSqids.Free;
+    end;
+    lEnums := TEntityWithEnums.Create;
+    try
+      Assert.IsFalse(TMVCStreamingJsonSerializer.TryWriteObject(lEnums, lStream), 'MVCEnumSerialization');
+    finally
+      lEnums.Free;
+    end;
+    Assert.AreEqual(Int64(0), lStream.Size, 'nothing must be written before falling back');
+  finally
+    lStream.Free;
   end;
 end;
 

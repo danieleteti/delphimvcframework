@@ -464,6 +464,16 @@ begin
       if TRttiUtils.HasAttribute<MVCDoNotSerializeAttribute>(LProp) then
         Continue;
 
+      { [PARITY] Attributes that change how a value is written and that the
+        plan does not apply: the legacy serializer writes the property. }
+      if TRttiUtils.HasAttribute<MVCSerializeAsSqidsAttribute>(LProp) or
+         TRttiUtils.HasAttribute<MVCEnumSerializationAttribute>(LProp) or
+         TRttiUtils.HasAttribute<MVCSerializeAsStringAttribute>(LProp) then
+      begin
+        LPlan.Supported := False;
+        Break;
+      end;
+
       { [PARITY] A property whose type has a custom IMVCTypeSerializer
         registered (either by the user or by the framework for types we
         do not handle natively) must go through the legacy path to get
