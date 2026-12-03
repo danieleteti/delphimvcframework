@@ -88,6 +88,7 @@ implementation
 
 uses
   MVCFramework.ActiveRecord,
+  MVCFramework.ActiveRecord.Connection,
   MVCFramework.Logger,
   System.SyncObjs,
   FireDAC.Comp.Client;
@@ -152,7 +153,9 @@ begin
       //loading default connection
       if not fDefaultConnectionDefName.IsEmpty then
       begin
-        if not FDManager.IsConnectionDef(fDefaultConnectionDefName) then
+        // a definition of another library (AddUniDACConnectionDef, ...) is not in FDManager
+        if not IsARConnectionDef(fDefaultConnectionDefName) and
+          not FDManager.IsConnectionDef(fDefaultConnectionDefName) then
         begin
           // the full path goes to the log, the client gets the file name
           LogE('Connection definitions file: ' + FDManager.ActualConnectionDefFileName);
@@ -172,7 +175,8 @@ begin
         end;
         for I := 0 to fAdditionalConnectionDefNamesCount - 1 do
         begin
-          if not FDManager.IsConnectionDef(fAdditionalConnectionDefNames[I]) then
+          if not IsARConnectionDef(fAdditionalConnectionDefNames[I]) and
+            not FDManager.IsConnectionDef(fAdditionalConnectionDefNames[I]) then
           begin
             LogE('Connection definitions file: ' + FDManager.ActualConnectionDefFileName);
             raise EMVCConfigException.CreateFmt('ConnectionDefName "%s" not found in config file "%s"',

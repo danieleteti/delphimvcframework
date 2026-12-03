@@ -46,11 +46,17 @@ type
     property Data: TStream read fData;
   end;
 
-  // A 3.4-style hook override: it must run on UniDAC too
+  // 3.4-style hook overrides: they bind FireDAC parameters, so on UniDAC they must raise
   [MVCTable('uni_items')]
   TUniItemWithHook = class(TUniItem)
   protected
     procedure MapTValueToParam(aValue: TValue; const aParam: TFDParam); override;
+  end;
+
+  [MVCTable('uni_items')]
+  TUniItemWithObjectHook = class(TUniItem)
+  protected
+    procedure MapObjectToParams(const Params: TFDParams; var Handled: Boolean); override;
   end;
 
   // GetConnection is protected: a 3.4 user may expose it like this
@@ -90,17 +96,11 @@ type
     [Test]
     procedure TestGetScalar;
     [Test]
-    procedure TestHookOverrideRunsOnUniDAC;
+    procedure TestFireDACHookOverridesRaiseOnUniDAC;
     [Test]
     procedure TestFireDACGettersRaise;
     [Test]
     procedure TestNeutralGetters;
-    [Test]
-    procedure TestFilterRegistersAndReleases;
-    [Test]
-    procedure TestFilterReleasesWhenTheActionRaises;
-    [Test]
-    procedure TestFilterUsesEachConnectString;
     [Test]
     procedure TestAdapterByClass;
     [Test]
@@ -112,13 +112,27 @@ type
     [Test]
     procedure TestCurrentARConnection;
     [Test]
-    procedure TestUseDataAccessLibraryOnSQLite;
+    procedure TestConnectionDefIsAPlainUniConnection;
     [Test]
-    procedure TestFireDACDefTranslation;
+    procedure TestConnectionDefSetsNothingElse;
     [Test]
-    procedure TestFireDACDefUnknownDriver;
+    procedure TestConnectionDefRejectsAWrongConnectString;
     [Test]
-    procedure TestActiveRecordHTTPFilterThroughAFireDACDef;
+    procedure TestConnectionDefNameIsUnique;
+    [Test]
+    procedure TestConnectionDefsFromDotEnv;
+    [Test]
+    procedure TestDotEnvRejectsAnUnknownKey;
+    [Test]
+    procedure TestDotEnvRejectsOptionsWithoutConnectString;
+    [Test]
+    procedure TestRegistryAddsAConnectionDef;
+    [Test]
+    procedure TestFilterUsesTheConnectionDef;
+    [Test]
+    procedure TestFilterReleasesWhenTheActionRaises;
+    [Test]
+    procedure TestFilterUsesEachConnectionDef;
   end;
 
 implementation
@@ -131,48 +145,42 @@ uses
   SQLiteUniProvider,
   MVCFramework.ActiveRecord.Connection,
   MVCFramework,
+  MVCFramework.DotEnv,
   MVCFramework.Filters,
   MVCFramework.Filters.ActiveRecord,
-  MVCFramework.Filters.ActiveRecord.UniDAC,
   MVCFramework.ActiveRecord.UniDAC,
   MVCFramework.SQLGenerators.Sqlite;
 
-function SQLiteConnectString(const aFile: string): string;
-begin
-  Result := 'ProviderName=SQLite;Database=' + aFile;
-end;
-
-procedure DirectSQLite(const aConnection: TUniConnection);
-begin
-  // a pooled SQLite connection keeps the file open across tests ("database is locked");
-  // the filter turns Pooling on, the callback may change it
-  aConnection.Pooling := False;
-  aConnection.SpecificOptions.Values['Direct'] := 'True';
-  aConnection.SpecificOptions.Values['ForceCreateDatabase'] := 'True';
-end;
-
 const
-  SQLITE_DEF_NAME = 'dmvc_unidac_sqlite_def';
+  DEF_A = 'dmvc_unidac_a';
+  DEF_B = 'dmvc_unidac_b';
 
 function DatabaseFileA: string;
 begin
   Result := TPath.Combine(ExtractFilePath(ParamStr(0)), 'activerecordtest_unidac.db');
 end;
 
+function DatabaseFileB: string;
+begin
+  Result := TPath.Combine(ExtractFilePath(ParamStr(0)), 'activerecordtest_unidac_b.db');
+end;
+
+// SQLite in Direct mode, no pooling (one writer per file) and no login dialog: all of it said by the test,
+// as a user says it in the .env
+function SQLiteConnectString(const aFile: string): string;
+begin
+  Result := 'Provider Name=SQLite;Database=' + aFile + ';Direct=True;Login Prompt=False';
+end;
+
 // a second database with one row in uni_items; the caller owns the connection
 function OpenDatabaseB: TUniConnection;
-var
-  lFileB: string;
 begin
-  lFileB := TPath.Combine(ExtractFilePath(ParamStr(0)), 'activerecordtest_unidac_b.db');
-  if FileExists(lFileB) then
-    TFile.Delete(lFileB);
+  if FileExists(DatabaseFileB) then
+    TFile.Delete(DatabaseFileB);
   Result := TUniConnection.Create(nil);
   try
-    Result.ProviderName := 'SQLite';
-    Result.Database := lFileB;
-    DirectSQLite(Result);
-    Result.LoginPrompt := False;
+    Result.ConnectString := SQLiteConnectString(DatabaseFileB);
+    Result.SpecificOptions.Values['ForceCreateDatabase'] := 'True';
     Result.Connect;
     Result.ExecSQL('CREATE TABLE uni_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, ' +
       'amount INTEGER, price REAL, born TIMESTAMP, guid TEXT, data BLOB)');
@@ -183,37 +191,6 @@ begin
   end;
 end;
 
-// a FireDAC connection definition of database A (not pooled: SQLite, one writer per file)
-procedure AddSQLiteDef;
-var
-  lParams: TStringList;
-begin
-  lParams := TStringList.Create;
-  try
-    lParams.Add('Database=' + DatabaseFileA);
-    lParams.Add('Pooled=False');
-    FDManager.AddConnectionDef(SQLITE_DEF_NAME, 'SQLite', lParams);
-  finally
-    lParams.Free;
-  end;
-end;
-
-// 'Name=Value;...' as the params of a FireDAC connection definition
-function Translate(const aDefParams: string): TUniConnection;
-var
-  lParams: TStringList;
-begin
-  lParams := TStringList.Create;
-  try
-    lParams.Delimiter := ';';
-    lParams.StrictDelimiter := True;
-    lParams.DelimitedText := aDefParams;
-    Result := UniDACConnectionFromFireDACDef(lParams);
-  finally
-    lParams.Free;
-  end;
-end;
-
 function ListCount(const aList: TMVCActiveRecordList): Integer;
 begin
   try
@@ -221,6 +198,59 @@ begin
   finally
     aList.Free;
   end;
+end;
+
+function RaisedMessage(const aProc: TProc; const aClass: ExceptClass): string;
+begin
+  Result := '';
+  try
+    aProc();
+  except
+    on E: Exception do
+    begin
+      Assert.InheritsFrom(E.ClassType, aClass, E.ClassName + ': ' + E.Message);
+      Exit(E.Message);
+    end;
+  end;
+  Assert.Fail('no exception raised');
+end;
+
+// the published state of a component, as the form designer would save it
+function ComponentAsText(const aComponent: TComponent): string;
+var
+  lBinary: TMemoryStream;
+  lText: TStringStream;
+begin
+  lBinary := TMemoryStream.Create;
+  lText := TStringStream.Create('', TEncoding.UTF8);
+  try
+    lBinary.WriteComponent(aComponent);
+    lBinary.Position := 0;
+    ObjectBinaryToText(lBinary, lText);
+    Result := lText.DataString;
+  finally
+    lText.Free;
+    lBinary.Free;
+  end;
+end;
+
+// a .env file in a folder of its own; the caller deletes the folder
+function DotEnvFrom(const aLines: array of string; out aFolder: string): IMVCDotEnv;
+var
+  lLines: TStringList;
+  lLine: string;
+begin
+  aFolder := TPath.Combine(TPath.GetTempPath, 'dmvc_unidac_dotenv_' + TGUID.NewGuid.ToString);
+  TDirectory.CreateDirectory(aFolder);
+  lLines := TStringList.Create;
+  try
+    for lLine in aLines do
+      lLines.Add(lLine);
+    lLines.SaveToFile(TPath.Combine(aFolder, '.env'), TEncoding.UTF8);
+  finally
+    lLines.Free;
+  end;
+  Result := NewDotEnv.UseStrategy(TMVCDotEnvPriority.OnlyFile).Build(aFolder);
 end;
 
 { TUniItemRepository }
@@ -255,27 +285,25 @@ end;
 
 procedure TUniItemWithHook.MapTValueToParam(aValue: TValue; const aParam: TFDParam);
 begin
-  if SameText(aParam.Name, 'name') then
-    aParam.AsString := 'hooked:' + aValue.AsString
-  else
-    inherited;
+  inherited;
+end;
+
+{ TUniItemWithObjectHook }
+
+procedure TUniItemWithObjectHook.MapObjectToParams(const Params: TFDParams; var Handled: Boolean);
+begin
+  inherited;
 end;
 
 { TTestActiveRecordUniDAC }
 
 procedure TTestActiveRecordUniDAC.Setup;
-var
-  lDBFile: string;
 begin
-  lDBFile := TPath.Combine(ExtractFilePath(ParamStr(0)), 'activerecordtest_unidac.db');
-  if FileExists(lDBFile) then
-    TFile.Delete(lDBFile);
+  if FileExists(DatabaseFileA) then
+    TFile.Delete(DatabaseFileA);
   fConnection := TUniConnection.Create(nil);
-  fConnection.ProviderName := 'SQLite';
-  fConnection.Database := lDBFile;
-  fConnection.SpecificOptions.Values['Direct'] := 'True';
+  fConnection.ConnectString := SQLiteConnectString(DatabaseFileA);
   fConnection.SpecificOptions.Values['ForceCreateDatabase'] := 'True';
-  fConnection.LoginPrompt := False;
   fConnection.Connect;
   fConnection.ExecSQL('CREATE TABLE uni_items (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, ' +
     'amount INTEGER, price REAL, born TIMESTAMP, guid TEXT, data BLOB)');
@@ -284,9 +312,8 @@ end;
 
 procedure TTestActiveRecordUniDAC.Teardown;
 begin
-  ActiveRecordConnectionsRegistry.UseDataAccessLibrary('firedac');
-  if FDManager.IsConnectionDef(SQLITE_DEF_NAME) then
-    FDManager.DeleteConnectionDef(SQLITE_DEF_NAME);
+  UnregisterARConnectionDef(DEF_A);
+  UnregisterARConnectionDef(DEF_B);
   ActiveRecordConnectionsRegistry.RemoveDefaultConnection(False);
   fConnection.Free;
 end;
@@ -419,26 +446,33 @@ begin
   Assert.AreEqual(2, Integer(TMVCActiveRecord.GetScalar('SELECT count(*) FROM uni_items', [])));
 end;
 
-procedure TTestActiveRecordUniDAC.TestHookOverrideRunsOnUniDAC;
+procedure TTestActiveRecordUniDAC.TestFireDACHookOverridesRaiseOnUniDAC;
 var
-  lItem: TUniItemWithHook;
-  lID: Int64;
-  lDS: TDataSet;
+  lItem: TUniItem;
 begin
   lItem := TUniItemWithHook.Create;
   try
     lItem.Name := 'plain';
-    lItem.Insert;
-    lID := lItem.ID;
+    Assert.Contains(RaisedMessage(
+      procedure
+      begin
+        lItem.Insert;
+      end, EMVCActiveRecord), 'TUniItemWithHook');
   finally
     lItem.Free;
   end;
-  lDS := TMVCActiveRecord.SelectDataSet('SELECT name FROM uni_items WHERE id = ?', [lID]);
+  lItem := TUniItemWithObjectHook.Create;
   try
-    Assert.AreEqual('hooked:plain', lDS.Fields[0].AsString, 'the FireDAC-typed hook ran on UniDAC');
+    lItem.Name := 'plain';
+    Assert.Contains(RaisedMessage(
+      procedure
+      begin
+        lItem.Insert;
+      end, EMVCActiveRecord), 'MapObjectToParams');
   finally
-    lDS.Free;
+    lItem.Free;
   end;
+  Assert.AreEqual(Int64(0), TMVCActiveRecord.Count<TUniItem>(), 'nothing written');
 end;
 
 procedure TTestActiveRecordUniDAC.TestFireDACGettersRaise;
@@ -479,98 +513,8 @@ var
 begin
   lConn := ActiveRecordConnectionsRegistry.GetCurrentConnection;
   Assert.IsTrue(lConn.ConnectionObject = fConnection);
-  Assert.IsNull(lConn.AsFireDAC);
+  Assert.IsNull(AsFireDACConnection(lConn));
   Assert.IsTrue(ActiveRecordConnectionsRegistry.GetConnectionByName('default').ConnectionObject = fConnection);
-end;
-
-procedure TTestActiveRecordUniDAC.TestFilterRegistersAndReleases;
-var
-  lFilter: TMVCHTTPFilter;
-  lCalls: Integer;
-  lCount: Int64;
-  lFile: string;
-begin
-  ActiveRecordConnectionsRegistry.RemoveDefaultConnection; // the filter brings its own
-  fConnection.Disconnect; // SQLite: one writer per file
-  lFile := TPath.Combine(ExtractFilePath(ParamStr(0)), 'activerecordtest_unidac.db');
-  lCalls := 0;
-  lFilter := UniDACActiveRecordHTTPFilter(SQLiteConnectString(lFile),
-    procedure(const aConnection: TUniConnection)
-    begin
-      Inc(lCalls);
-      DirectSQLite(aConnection);
-    end);
-  lCount := -1;
-  lFilter(nil,
-    procedure
-    begin
-      lCount := TMVCActiveRecord.Count<TUniItem>();
-    end);
-  Assert.AreEqual(Int64(0), lCount, 'the action ran on the filter connection');
-  Assert.AreEqual(1, lCalls, 'configure is called once per request');
-  Assert.IsNull(ActiveRecordConnectionsRegistry.GetCurrentConnection(False), 'released after the request');
-  lFilter(nil, procedure begin end);
-  Assert.AreEqual(2, lCalls);
-end;
-
-procedure TTestActiveRecordUniDAC.RaiseActionFailed;
-begin
-  raise Exception.Create('action failed');
-end;
-
-procedure TTestActiveRecordUniDAC.TestFilterReleasesWhenTheActionRaises;
-var
-  lFilter: TMVCHTTPFilter;
-  lFile: string;
-  lRaised: Boolean;
-begin
-  ActiveRecordConnectionsRegistry.RemoveDefaultConnection;
-  fConnection.Disconnect; // SQLite: one writer per file
-  lFile := TPath.Combine(ExtractFilePath(ParamStr(0)), 'activerecordtest_unidac.db');
-  lFilter := UniDACActiveRecordHTTPFilter(SQLiteConnectString(lFile), DirectSQLite);
-  lRaised := False;
-  try
-    lFilter(nil, RaiseActionFailed);
-  except
-    on E: Exception do
-      lRaised := E.Message = 'action failed';
-  end;
-  Assert.IsTrue(lRaised, 'the exception of the action goes through the filter');
-  Assert.IsNull(ActiveRecordConnectionsRegistry.GetCurrentConnection(False), 'released also after an exception');
-end;
-
-procedure TTestActiveRecordUniDAC.TestFilterUsesEachConnectString;
-var
-  lFilter: TMVCHTTPFilter;
-  lFileA, lFileB: string;
-  lConn: TUniConnection;
-  lCountA, lCountB: Int64;
-  lAdditional: TArray<TMVCUniDACConnectionDef>;
-begin
-  ActiveRecordConnectionsRegistry.RemoveDefaultConnection;
-  fConnection.Disconnect; // SQLite: one writer per file
-  // a second database that differs only in the file name, with one row
-  lConn := OpenDatabaseB;
-  lFileB := lConn.Database;
-  lConn.Free;
-  lFileA := TPath.Combine(ExtractFilePath(ParamStr(0)), 'activerecordtest_unidac.db');
-  SetLength(lAdditional, 1);
-  lAdditional[0].ARConnectionName := 'b';
-  lAdditional[0].ConnectString := SQLiteConnectString(lFileB);
-  lFilter := UniDACActiveRecordHTTPFilter(SQLiteConnectString(lFileA), lAdditional, DirectSQLite);
-  lCountA := -1;
-  lCountB := -1;
-  lFilter(nil,
-    procedure
-    begin
-      lCountA := TMVCActiveRecord.Count<TUniItem>();
-      ActiveRecordConnectionsRegistry.SetCurrent('b');
-      lCountB := TMVCActiveRecord.Count<TUniItem>();
-      ActiveRecordConnectionsRegistry.SetDefault;
-    end);
-  Assert.AreEqual(Int64(0), lCountA, 'default database');
-  Assert.AreEqual(Int64(1), lCountB, 'the additional database, not a pooled default');
-  Assert.IsNull(ActiveRecordConnectionsRegistry.GetCurrentConnection(False));
 end;
 
 procedure TTestActiveRecordUniDAC.TestAdapterByClass;
@@ -580,7 +524,7 @@ var
 begin
   lConn := MVCActiveRecordConnection(fConnection);
   Assert.IsTrue(lConn.ConnectionObject = fConnection);
-  Assert.IsNull(lConn.AsFireDAC);
+  Assert.IsNull(AsFireDACConnection(lConn));
   Assert.AreEqual(TMVCActiveRecordBackEnd.SQLite, lConn.GetBackEnd);
   Assert.AreEqual(TMVCActiveRecordBackEnd.SQLite, GetBackEndByConnection(fConnection));
   lDerived := TDerivedUniConnection.Create(nil);
@@ -672,25 +616,178 @@ begin
   Assert.IsTrue(TMVCActiveRecord.CurrentARConnection.ConnectionObject = fConnection);
 end;
 
-procedure TTestActiveRecordUniDAC.TestUseDataAccessLibraryOnSQLite;
+procedure TTestActiveRecordUniDAC.TestConnectionDefIsAPlainUniConnection;
+var
+  lFromDef: TCustomConnection;
+  lPlain: TUniConnection;
+begin
+  // the guard: ActiveRecord adds nothing of its own, so a property the user does not set keeps
+  // the UniDAC default, today and after any UniDAC upgrade
+  AddUniDACConnectionDef(DEF_A, 'Provider Name=PostgreSQL;Server=pghost;Port=5433;Database=db;User ID=u;' +
+    'Password=p;Pooling=True;Max Pool Size=7', ['PostgreSQL.Charset=LATIN1', 'UseUnicode=True']);
+  lFromDef := ActiveRecordConnectionsRegistry.CreateConnection(DEF_A);
+  lPlain := TUniConnection.Create(nil);
+  try
+    Assert.IsTrue(lFromDef.ClassType = TUniConnection, lFromDef.ClassName);
+    lPlain.ConnectString := 'Provider Name=PostgreSQL;Server=pghost;Port=5433;Database=db;User ID=u;' +
+      'Password=p;Pooling=True;Max Pool Size=7';
+    lPlain.SpecificOptions.Values['PostgreSQL.Charset'] := 'LATIN1';
+    lPlain.SpecificOptions.Values['UseUnicode'] := 'True';
+    Assert.AreEqual(ComponentAsText(lPlain), ComponentAsText(lFromDef));
+    Assert.AreEqual('LATIN1', TUniConnection(lFromDef).SpecificOptions.Values['PostgreSQL.Charset']);
+    // the connect string lists every option with its default (UseUnicode=False): the definition's
+    // value must replace that line, not follow it
+    Assert.AreEqual('True', TUniConnection(lFromDef).SpecificOptions.Values['UseUnicode']);
+    Assert.AreEqual(lPlain.SpecificOptions.Count, TUniConnection(lFromDef).SpecificOptions.Count);
+    Assert.AreEqual(7, TUniConnection(lFromDef).PoolingOptions.MaxPoolSize);
+  finally
+    lPlain.Free;
+    lFromDef.Free;
+  end;
+end;
+
+procedure TTestActiveRecordUniDAC.TestConnectionDefSetsNothingElse;
+var
+  lFromDef: TCustomConnection;
+  lPlain: TUniConnection;
+begin
+  AddUniDACConnectionDef(DEF_A, 'Provider Name=SQLite;Database=x.db');
+  lFromDef := ActiveRecordConnectionsRegistry.CreateConnection(DEF_A);
+  lPlain := TUniConnection.Create(nil);
+  try
+    lPlain.ConnectString := 'Provider Name=SQLite;Database=x.db';
+    Assert.AreEqual(ComponentAsText(lPlain), ComponentAsText(lFromDef));
+    Assert.AreEqual(lPlain.LoginPrompt, TUniConnection(lFromDef).LoginPrompt, 'the UniDAC default');
+    Assert.AreEqual(lPlain.Pooling, TUniConnection(lFromDef).Pooling, 'the UniDAC default');
+  finally
+    lPlain.Free;
+    lFromDef.Free;
+  end;
+end;
+
+procedure TTestActiveRecordUniDAC.TestConnectionDefRejectsAWrongConnectString;
+begin
+  // EnableMemos is an InterBase specific option, not a connect string key
+  Assert.WillRaiseAny(
+    procedure
+    begin
+      AddUniDACConnectionDef(DEF_A, 'Provider Name=InterBase;Database=x.fdb;EnableMemos=True');
+    end);
+  Assert.IsFalse(IsARConnectionDef(DEF_A), 'rejected at startup, not at the first request');
+  // what a .env gives when the ${variable} behind the whole connect string is missing
+  Assert.WillRaise(
+    procedure
+    begin
+      AddUniDACConnectionDef(DEF_A, '');
+    end, EMVCActiveRecord);
+  Assert.IsFalse(IsARConnectionDef(DEF_A), 'an empty connect string is rejected at startup');
+end;
+
+procedure TTestActiveRecordUniDAC.TestConnectionDefNameIsUnique;
+begin
+  AddUniDACConnectionDef(DEF_A, SQLiteConnectString(DatabaseFileA));
+  RaisedMessage(
+    procedure
+    begin
+      AddUniDACConnectionDef(UpperCase(DEF_A), SQLiteConnectString(DatabaseFileB));
+    end, EMVCActiveRecordAdapter);
+end;
+
+procedure TTestActiveRecordUniDAC.TestConnectionDefsFromDotEnv;
+var
+  lFolder: string;
+  lDotEnv: IMVCDotEnv;
+  lConn: TCustomConnection;
+begin
+  lDotEnv := DotEnvFrom([
+    'unidac.' + DEF_A + '.ConnectString=' + SQLiteConnectString(DatabaseFileA),
+    'unidac.' + DEF_A + '.SpecificOptions.SQLite.ForceCreateDatabase=True',
+    'unidac.' + DEF_A + '.SpecificOptions.BusyTimeout=10000',
+    'UNIDAC.' + DEF_B + '.connectstring=Provider Name=SQLite;Database=other.db',
+    'zeos.other.URL=ignored: another library',
+    'app.port=8080'], lFolder);
+  try
+    AddUniDACConnectionDefsFromDotEnv(lDotEnv);
+  finally
+    TDirectory.Delete(lFolder, True);
+  end;
+  Assert.IsTrue(IsARConnectionDef(DEF_A));
+  Assert.IsTrue(IsARConnectionDef(DEF_B), 'the prefix and the property are case-insensitive');
+  Assert.IsFalse(IsARConnectionDef('other'));
+  lConn := ActiveRecordConnectionsRegistry.CreateConnection(DEF_A);
+  try
+    Assert.AreEqual('SQLite', TUniConnection(lConn).ProviderName);
+    Assert.AreEqual(DatabaseFileA, TUniConnection(lConn).Database);
+    Assert.AreEqual('True', TUniConnection(lConn).SpecificOptions.Values['SQLite.ForceCreateDatabase']);
+    Assert.AreEqual('10000', TUniConnection(lConn).SpecificOptions.Values['BusyTimeout']);
+  finally
+    lConn.Free;
+  end;
+  lConn := ActiveRecordConnectionsRegistry.CreateConnection(DEF_B);
+  try
+    Assert.AreEqual('other.db', TUniConnection(lConn).Database);
+    // no specific option in the .env for this name: the UniDAC defaults, not the options of DEF_A
+    Assert.AreEqual('False', TUniConnection(lConn).SpecificOptions.Values['ForceCreateDatabase']);
+  finally
+    lConn.Free;
+  end;
+end;
+
+procedure TTestActiveRecordUniDAC.TestDotEnvRejectsAnUnknownKey;
+var
+  lFolder: string;
+  lDotEnv: IMVCDotEnv;
+begin
+  // Pooling belongs in the connect string: a key the loader does not know is an error, not a guess
+  lDotEnv := DotEnvFrom([
+    'unidac.' + DEF_A + '.ConnectString=' + SQLiteConnectString(DatabaseFileA),
+    'unidac.' + DEF_A + '.Pooling=True'], lFolder);
+  try
+    Assert.Contains(RaisedMessage(
+      procedure
+      begin
+        AddUniDACConnectionDefsFromDotEnv(lDotEnv);
+      end, EMVCActiveRecord), 'unidac.' + DEF_A + '.Pooling');
+  finally
+    TDirectory.Delete(lFolder, True);
+  end;
+  Assert.IsFalse(IsARConnectionDef(DEF_A), 'nothing registered');
+end;
+
+procedure TTestActiveRecordUniDAC.TestDotEnvRejectsOptionsWithoutConnectString;
+var
+  lFolder: string;
+  lDotEnv: IMVCDotEnv;
+begin
+  lDotEnv := DotEnvFrom(['unidac.' + DEF_A + '.SpecificOptions.Direct=True'], lFolder);
+  try
+    Assert.Contains(RaisedMessage(
+      procedure
+      begin
+        AddUniDACConnectionDefsFromDotEnv(lDotEnv);
+      end, EMVCActiveRecord), 'ConnectString');
+  finally
+    TDirectory.Delete(lFolder, True);
+  end;
+  Assert.IsFalse(IsARConnectionDef(DEF_A));
+end;
+
+procedure TTestActiveRecordUniDAC.TestRegistryAddsAConnectionDef;
 var
   lConn: TCustomConnection;
   lItem: TUniItem;
 begin
   ActiveRecordConnectionsRegistry.RemoveDefaultConnection;
   fConnection.Disconnect; // SQLite: one writer per file
-  AddSQLiteDef;
-  ActiveRecordConnectionsRegistry.UseDataAccessLibrary('UniDAC'); // case-insensitive
-  ActiveRecordConnectionsRegistry.AddDefaultConnection(SQLITE_DEF_NAME);
+  AddUniDACConnectionDef(DEF_A, SQLiteConnectString(DatabaseFileA));
+  ActiveRecordConnectionsRegistry.AddDefaultConnection(DEF_A);
   try
     lConn := TMVCActiveRecord.CurrentARConnection.ConnectionObject;
     Assert.IsTrue(lConn is TUniConnection, lConn.ClassName);
-    Assert.AreEqual('SQLite', TUniConnection(lConn).ProviderName);
-    Assert.AreEqual(DatabaseFileA, TUniConnection(lConn).Database);
     Assert.AreEqual(TMVCActiveRecordBackEnd.SQLite, ActiveRecordConnectionsRegistry.GetCurrentBackend);
     lItem := TUniItem.Create;
     try
-      lItem.Name := 'from the FireDAC def';
+      lItem.Name := 'from the UniDAC def';
       lItem.Insert;
     finally
       lItem.Free;
@@ -700,147 +797,21 @@ begin
   finally
     ActiveRecordConnectionsRegistry.RemoveDefaultConnection; // owned: frees it
   end;
-  lConn := ActiveRecordConnectionsRegistry.CreateConnection(SQLITE_DEF_NAME);
-  try
-    Assert.IsTrue(lConn is TUniConnection, 'CreateConnection follows the library in use');
-  finally
-    lConn.Free;
-  end;
-  ActiveRecordConnectionsRegistry.UseDataAccessLibrary('firedac');
-  lConn := ActiveRecordConnectionsRegistry.CreateConnection(SQLITE_DEF_NAME);
-  try
-    Assert.IsTrue(lConn is TFDConnection, 'and back to FireDAC');
-  finally
-    lConn.Free;
-  end;
 end;
 
-procedure TTestActiveRecordUniDAC.TestFireDACDefTranslation;
-var
-  lConn: TUniConnection;
-begin
-  lConn := Translate('DriverID=PG;Server=pghost;Port=5433;Database=db;User_Name=u;Password=p;' +
-    'CharacterSet=UTF8;Pooled=True');
-  try
-    Assert.AreEqual('PostgreSQL', lConn.ProviderName);
-    Assert.AreEqual('pghost', lConn.Server);
-    Assert.AreEqual(5433, lConn.Port);
-    Assert.AreEqual('db', lConn.Database);
-    Assert.AreEqual('u', lConn.Username);
-    Assert.AreEqual('p', lConn.Password);
-    Assert.AreEqual('UTF8', lConn.SpecificOptions.Values['Charset']);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['UseUnicode']);
-    Assert.IsTrue(lConn.Pooling, 'Pooled=True');
-    Assert.IsFalse(lConn.LoginPrompt);
-  finally
-    lConn.Free;
-  end;
-  lConn := Translate('DriverID=FB;Server=localhost;Database=C:\data\x.fdb;user_name=sysdba;password=masterkey;' +
-    'CharacterSet=UTF8;Pooled=False');
-  try
-    Assert.AreEqual('InterBase', lConn.ProviderName);
-    Assert.AreEqual('localhost', lConn.Server);
-    Assert.AreEqual('C:\data\x.fdb', lConn.Database);
-    Assert.AreEqual('sysdba', lConn.Username, 'the names are case-insensitive, as on FireDAC');
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['EnableMemos']);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['UseUnicode']);
-    Assert.AreEqual('UTF8', lConn.SpecificOptions.Values['Charset']);
-    Assert.IsFalse(lConn.Pooling);
-  finally
-    lConn.Free;
-  end;
-  lConn := Translate('DriverID=FBEMBEDDED;Database=x.fdb');
-  try
-    Assert.AreEqual('InterBase', lConn.ProviderName);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['EnableMemos']);
-    Assert.IsFalse(lConn.Pooling, 'no Pooled: not pooled');
-  finally
-    lConn.Free;
-  end;
-  lConn := Translate('DriverID=IB;Database=x.ib');
-  try
-    Assert.AreEqual('InterBase', lConn.ProviderName);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['EnableMemos']);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['UseUnicode']);
-  finally
-    lConn.Free;
-  end;
-  lConn := Translate('DriverID=MySQL;Server=127.0.0.1;Port=3307;Database=db;User_Name=root;CharacterSet=utf8mb4');
-  try
-    Assert.AreEqual('MySQL', lConn.ProviderName);
-    Assert.AreEqual(3307, lConn.Port);
-    Assert.AreEqual('utf8mb4', lConn.SpecificOptions.Values['Charset']);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['UseUnicode']);
-  finally
-    lConn.Free;
-  end;
-  lConn := Translate('DriverID=MSSQL;Server=localhost;Port=1433;Database=guida;User_Name=sa;Password=x;' +
-    'ODBCAdvanced=TrustServerCertificate=yes');
-  try
-    Assert.AreEqual('SQL Server', lConn.ProviderName);
-    Assert.AreEqual('localhost', lConn.Server);
-    Assert.AreEqual(1433, lConn.Port);
-    Assert.AreEqual('guida', lConn.Database);
-    Assert.AreEqual('prDirect', lConn.SpecificOptions.Values['Provider']);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['TrustServerCertificate']);
-  finally
-    lConn.Free;
-  end;
-  lConn := Translate('DriverID=MSSQL;Server=localhost;Database=guida');
-  try
-    Assert.AreEqual('', lConn.SpecificOptions.Values['TrustServerCertificate'], 'only when the def asks for it');
-  finally
-    lConn.Free;
-  end;
-  lConn := Translate('DriverID=Ora;Database=localhost:1523/FREEPDB1;User_Name=guida;Password=guida');
-  try
-    Assert.AreEqual('Oracle', lConn.ProviderName);
-    Assert.AreEqual('localhost:1523/FREEPDB1', lConn.Server, 'EZConnect goes to Server');
-    Assert.AreEqual('', lConn.Database);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['Direct']);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['UseUnicode']);
-  finally
-    lConn.Free;
-  end;
-  lConn := Translate('DriverID=SQLite;Database=C:\data\x.db;Pooled=True');
-  try
-    Assert.AreEqual('SQLite', lConn.ProviderName);
-    Assert.AreEqual('C:\data\x.db', lConn.Database);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['Direct']);
-    Assert.AreEqual('True', lConn.SpecificOptions.Values['UseUnicode']);
-    Assert.AreEqual('lmNormal', lConn.SpecificOptions.Values['LockingMode']);
-    Assert.AreEqual('10000', lConn.SpecificOptions.Values['BusyTimeout']);
-    Assert.IsTrue(lConn.Pooling);
-  finally
-    lConn.Free;
-  end;
-end;
-
-procedure TTestActiveRecordUniDAC.TestFireDACDefUnknownDriver;
-var
-  lMessage: string;
-begin
-  lMessage := '';
-  try
-    Translate('DriverID=ODBC;DataSource=x').Free;
-  except
-    on E: EMVCActiveRecord do
-      lMessage := E.Message;
-  end;
-  Assert.Contains(lMessage, '"ODBC"');
-end;
-
-procedure TTestActiveRecordUniDAC.TestActiveRecordHTTPFilterThroughAFireDACDef;
+procedure TTestActiveRecordUniDAC.TestFilterUsesTheConnectionDef;
 var
   lFilter: TMVCHTTPFilter;
   lClassName: string;
   lCount: Int64;
+  lDefFile: string;
 begin
   ActiveRecordConnectionsRegistry.RemoveDefaultConnection;
   fConnection.Disconnect; // SQLite: one writer per file
-  AddSQLiteDef;
-  ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac');
-  lFilter := ActiveRecordHTTPFilter(SQLITE_DEF_NAME, ''); // '': a private definition, no file to load
+  AddUniDACConnectionDef(DEF_A, SQLiteConnectString(DatabaseFileA));
+  lDefFile := FDManager.ConnectionDefFileName;
+  // the default definitions file of the filter does not exist here: with UniDAC names it is not read
+  lFilter := ActiveRecordHTTPFilter(DEF_A, 'no_such_FDConnectionDefs.ini');
   lCount := -1;
   lFilter(nil,
     procedure
@@ -849,8 +820,60 @@ begin
       lCount := TMVCActiveRecord.Count<TUniItem>();
     end);
   Assert.AreEqual('TUniConnection', lClassName);
-  Assert.AreEqual(Int64(0), lCount, 'the action ran on the connection the filter built from the FireDAC def');
+  Assert.AreEqual(Int64(0), lCount, 'the action ran on the connection the filter built from the UniDAC def');
   Assert.IsNull(ActiveRecordConnectionsRegistry.GetCurrentConnection(False), 'released after the request');
+  Assert.AreEqual(lDefFile, FDManager.ConnectionDefFileName, 'FDManager untouched');
+end;
+
+procedure TTestActiveRecordUniDAC.RaiseActionFailed;
+begin
+  raise Exception.Create('action failed');
+end;
+
+procedure TTestActiveRecordUniDAC.TestFilterReleasesWhenTheActionRaises;
+var
+  lFilter: TMVCHTTPFilter;
+  lRaised: Boolean;
+begin
+  ActiveRecordConnectionsRegistry.RemoveDefaultConnection;
+  fConnection.Disconnect; // SQLite: one writer per file
+  AddUniDACConnectionDef(DEF_A, SQLiteConnectString(DatabaseFileA));
+  lFilter := ActiveRecordHTTPFilter(DEF_A, '');
+  lRaised := False;
+  try
+    lFilter(nil, RaiseActionFailed);
+  except
+    on E: Exception do
+      lRaised := E.Message = 'action failed';
+  end;
+  Assert.IsTrue(lRaised, 'the exception of the action goes through the filter');
+  Assert.IsNull(ActiveRecordConnectionsRegistry.GetCurrentConnection(False), 'released also after an exception');
+end;
+
+procedure TTestActiveRecordUniDAC.TestFilterUsesEachConnectionDef;
+var
+  lFilter: TMVCHTTPFilter;
+  lCountA, lCountB: Int64;
+begin
+  ActiveRecordConnectionsRegistry.RemoveDefaultConnection;
+  fConnection.Disconnect; // SQLite: one writer per file
+  OpenDatabaseB.Free; // a second database that differs only in the file name, with one row
+  AddUniDACConnectionDef(DEF_A, SQLiteConnectString(DatabaseFileA));
+  AddUniDACConnectionDef(DEF_B, SQLiteConnectString(DatabaseFileB));
+  lFilter := ActiveRecordHTTPFilter(DEF_A, ['b'], [DEF_B], '');
+  lCountA := -1;
+  lCountB := -1;
+  lFilter(nil,
+    procedure
+    begin
+      lCountA := TMVCActiveRecord.Count<TUniItem>();
+      ActiveRecordConnectionsRegistry.SetCurrent('b');
+      lCountB := TMVCActiveRecord.Count<TUniItem>();
+      ActiveRecordConnectionsRegistry.SetDefault;
+    end);
+  Assert.AreEqual(Int64(0), lCountA, 'default database');
+  Assert.AreEqual(Int64(1), lCountB, 'the additional database');
+  Assert.IsNull(ActiveRecordConnectionsRegistry.GetCurrentConnection(False));
 end;
 
 initialization

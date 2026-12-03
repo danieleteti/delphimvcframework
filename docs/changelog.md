@@ -295,116 +295,147 @@ DelphiMVCFramework 3.5. Apply ONLY the rules below. Keep each file's line ending
 U1. In the .dpr (or the unit that registers the connections at startup) add to the uses clause
     MVCFramework.ActiveRecord.UniDAC and the UniDAC provider unit of each database the project uses
     (PostgreSQLUniProvider, InterBaseUniProvider, MySQLUniProvider, SQLServerUniProvider,
-    OracleUniProvider, SQLiteUniProvider), and call
-    `ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac');` before the first connection is
-    registered (before the server starts or the main form is created). Add the package
-    dmvcframeworkUniDAC to the project if it builds with runtime packages.
-U2. Keep the FireDAC connection definitions (FDConnectionDefs.ini, FDManager.AddConnectionDef) and
-    the calls AddConnection(name, defname), AddDefaultConnection(defname), ActiveRecordHTTPFilter /
-    ActiveRecordEndpointFilter as they are: they now build UniDAC connections.
-U3. Where the code creates a TFDConnection itself to pass it to ActiveRecord (TMyEntity.Create(lConn),
+    OracleUniProvider, SQLiteUniProvider). Add the package dmvcframeworkUniDAC to the project if it
+    builds with runtime packages.
+U2. For each FireDAC connection definition the project uses (FDConnectionDefs.ini,
+    FDManager.AddConnectionDef), write a UniDAC definition with the SAME name in the .env file of the
+    project:
+      unidac.<name>.ConnectString=<UniDAC connect string>
+      unidac.<name>.SpecificOptions.<option>=<value>     (one line per specific option)
+    and call `AddUniDACConnectionDefsFromDotEnv;` at startup, before the first connection is
+    registered (before the server starts or the main form is created). The connect string uses the
+    UniDAC names: Provider Name, Server, Port, Database, User ID, Password, Pooling, Max Pool Size,
+    Login Prompt. Do NOT translate any other FireDAC parameter: list it in the report with its value,
+    so a person chooses the UniDAC option. Do not add options of your own. Leave the FireDAC
+    definitions where they are.
+U3. Keep the calls AddConnection(name, defname), AddDefaultConnection(defname), ActiveRecordHTTPFilter
+    and ActiveRecordEndpointFilter as they are: a name defined for UniDAC builds a TUniConnection.
+U4. Where the code creates a TFDConnection itself to pass it to ActiveRecord (TMyEntity.Create(lConn),
     AddConnection/AddDefaultConnection(lConn, ...), Select/Where(..., lConn),
     TMVCRepositoryWithConnection<T>.Create(lConn)), change the variable type to TCustomConnection
-    and create it with `ActiveRecordConnectionsRegistry.CreateConnection(<defname>)`, or to
-    TUniConnection if it is configured by hand. Add Data.DB to the uses clause for TCustomConnection.
-U4. Replace `TMVCActiveRecord.CurrentConnection.ExecSQL(SQL, Params)` and
+    and create it with `ActiveRecordConnectionsRegistry.CreateConnection(<defname>)`. Add Data.DB to
+    the uses clause for TCustomConnection.
+U5. Replace `TMVCActiveRecord.CurrentConnection.ExecSQL(SQL, Params)` and
     `ActiveRecordConnectionsRegistry.GetCurrent.ExecSQL(...)` with
     `TMVCActiveRecord.ExecSQL(SQL, Params)` (same parameters, returns the rows affected).
 
-Do NOT change, only REPORT (file:line): every other use of CurrentConnection, GetConnectionByName,
-GetCurrent, GetByName or GetConnection (they return a TFDConnection and raise on UniDAC), every
-TFDQuery/TFDMemTable bound to an ActiveRecord connection, every FireDAC connection definition whose
-DriverID is not PG, FB, FBEmbedded, IB, MySQL, MSSQL, Ora or SQLite, and every FireDAC parameter of
-a definition other than Server, Port, Database, User_Name, Password, CharacterSet, Pooled and
-ODBCAdvanced (UniDAC does not see it). Then build every project and list the changed files.
+Do NOT change, only REPORT (file:line): every FireDAC parameter not translated in U2; every
+definition of Firebird/InterBase without the specific option EnableMemos=True and of Oracle without
+UseUnicode=True (ActiveRecord does not work there without them); every other use of
+CurrentConnection, GetConnectionByName, GetCurrent, GetByName or GetConnection (they return a
+TFDConnection and raise on UniDAC); every TFDQuery/TFDMemTable bound to an ActiveRecord connection;
+every entity that overrides MapTValueToParam or MapObjectToParams (they bind FireDAC parameters and
+raise on UniDAC). Then build every project and list the changed files.
 ````
 
 ### Added
 
-- **`TMVCActiveRecord` on Devart UniDAC connections** (package `dmvcframeworkUniDAC`, units
-  `MVCFramework.ActiveRecord.UniDAC` and `MVCFramework.Filters.ActiveRecord.UniDAC`; it requires
-  UniDAC and is not part of `dmvcframeworkRT`; package files for Delphi 10.2 to 13, built and tested with
-  13 Florence only). Switching an application from FireDAC to UniDAC takes three steps:
+- **`TMVCActiveRecord` on Devart UniDAC connections** (package `dmvcframeworkUniDAC`, unit
+  `MVCFramework.ActiveRecord.UniDAC`; it requires UniDAC and is not part of `dmvcframeworkRT`;
+  package files for Delphi 10.2 to 13, built and tested with 13 Florence only). UniDAC is configured
+  the UniDAC way: a connect string and specific options, with the names of the UniDAC documentation.
+  ActiveRecord sets nothing of its own, so a property you do not set keeps the UniDAC default.
 
   1. add the package `dmvcframeworkUniDAC` (or the unit `MVCFramework.ActiveRecord.UniDAC`) and the
      UniDAC provider units of your databases (`PostgreSQLUniProvider`, ...) to the uses clause;
-  2. at startup, call `ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac')`;
-  3. keep the FireDAC connection definitions you have: `AddConnection(name, defname)`,
-     `AddDefaultConnection(defname)` and `ActiveRecordHTTPFilter('mydb', 'FDConnectionDefs.ini')`
-     now build a `TUniConnection` from the same definition (`FDConnectionDefs.ini` or
-     `FDManager.AddConnectionDef`).
+  2. define the connections, in the `.env` file or from code;
+  3. use their names where you used a FireDAC definition: `AddConnection(name, defname)`,
+     `AddDefaultConnection(defname)`, `ActiveRecordHTTPFilter('mydb')`.
 
-  ```pascal
-  uses MVCFramework.ActiveRecord, MVCFramework.ActiveRecord.UniDAC, PostgreSQLUniProvider;
-  ...
-  ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac');  // the only new line
-  lEngine.Use(ActiveRecordHTTPFilter('mydb', 'FDConnectionDefs.ini'));  // unchanged
-  lCustomer := TMVCActiveRecord.GetByPK<TCustomer>(1);                 // unchanged entity code
+  ```ini
+  # .env: unidac.<name>.ConnectString and unidac.<name>.SpecificOptions.<option>
+  unidac.mydb.ConnectString=Provider Name=PostgreSQL;Server=localhost;Database=mydb;User ID=app;Password=secret;Pooling=True
+  unidac.mydb.SpecificOptions.UseUnicode=True
   ```
 
-  - The definition is translated by one table (`UniDACConnectionFromFireDACDef`): `DriverID` PG,
-    FB, FBEmbedded, IB, MySQL, MSSQL, Ora and SQLite become the providers PostgreSQL, InterBase,
-    MySQL, SQL Server, Oracle and SQLite; `Server`, `Port`, `Database`, `User_Name`, `Password` and
-    `CharacterSet` (PostgreSQL, InterBase, MySQL) are copied; Oracle's EZConnect `host:port/service`
-    in `Database` goes to `Server`; `Pooled=True` turns on UniDAC pooling;
-    `ODBCAdvanced=TrustServerCertificate=yes` becomes `TrustServerCertificate`. The provider
-    options ActiveRecord needs are set: PostgreSQL `UseUnicode`, InterBase `EnableMemos` and
-    `UseUnicode`, MySQL `UseUnicode`, SQL Server `Provider=prDirect`, Oracle `Direct` and `UseUnicode`, SQLite `Direct`,
-    `UseUnicode`, `LockingMode=lmNormal`, `BusyTimeout=10000` and `ForceCreateDatabase` (as FireDAC
-    does). Any other `DriverID` raises `EMVCActiveRecord`. Other FireDAC parameters are ignored.
+  ```pascal
+  uses MVCFramework.ActiveRecord.UniDAC, PostgreSQLUniProvider;
+  ...
+  AddUniDACConnectionDefsFromDotEnv;                    // every unidac.* definition of dotEnv
+  lEngine.Use(ActiveRecordHTTPFilter('mydb'));          // a TUniConnection per request
+  lCustomer := TMVCActiveRecord.GetByPK<TCustomer>(1);  // unchanged entity code
+  ```
+
+  - `AddUniDACConnectionDef(name, connectString, specificOptions)` defines a connection from code;
+    `AddUniDACConnectionDefsFromDotEnv` calls it for each `unidac.<name>.ConnectString` key (the
+    `IMVCDotEnv` to read is a parameter, `dotEnv` by default). Each connection built from a
+    definition is a new `TUniConnection` with that `ConnectString` and those `SpecificOptions`
+    lines (`Option=Value` or `Provider.Option=Value`), nothing else. A connect string UniDAC
+    rejects, a `unidac.*` key that is neither form, specific options without a connect string and a
+    name defined twice raise at startup. The `unidac.` prefix keeps the keys of each library apart in
+    the same `.env`.
+  - A name defined for UniDAC is UniDAC's; the other names are FireDAC connection definitions, as in
+    3.4. When every name of an `ActiveRecordHTTPFilter`/`ActiveRecordEndpointFilter` is UniDAC's,
+    the filter does not load `FDConnectionDefs.ini` and does not touch `FDManager`.
+  - Pooling, login prompt, character set and Unicode are your choice, in the connect string or in the
+    specific options. Two options are needed by ActiveRecord, and a warning is logged when they are
+    missing: `EnableMemos=True` on Firebird/InterBase (otherwise text blobs are read as binary) and
+    `UseUnicode=True` on Oracle (otherwise an INSERT with a CLOB column fails with ORA-24816). Without
+    `UseUnicode=True` UniDAC converts the text to the ANSI code page on every provider: set it unless
+    the database uses a non-Unicode character set on purpose. SQLite with more than one connection to
+    the file (threads, named connections) needs `LockingMode=lmNormal` and a `BusyTimeout` (UniDAC's
+    defaults keep the file locked and do not wait).
   - Every method that takes a `TFDConnection` has a twin that takes a `TCustomConnection`, so a
     `TUniConnection` goes where a `TFDConnection` went: `TMyEntity.Create(lConn)`,
     `ActiveRecordConnectionsRegistry.AddConnection`/`AddDefaultConnection(lConn, True)`, the
     `Select`/`Where` overloads with a connection, `TMVCRepositoryWithConnection<T>.Create(lConn)`,
     `GetBackEndByConnection`. The `TFDConnection` overloads are unchanged (`nil` is still the
-    current connection) and delegate to the twins.
+    current connection) and delegate to the twins. A `TUniConnection` you build yourself is
+    registered with `AddDefaultUniDACConnection(lConn)` / `AddUniDACConnection(name, lConn)`.
   - `MVCActiveRecordConnection(lConn)` (unit `MVCFramework.ActiveRecord.Connection`) picks the
     adapter by class: each library unit registers its own (`RegisterARConnectionAdapter`). A
     `TUniConnection` without `MVCFramework.ActiveRecord.UniDAC` in the uses clause raises
-    `EMVCActiveRecordAdapter`, and the message names the unit to add.
+    `EMVCActiveRecordAdapter`, and the message names the unit to add. A library unit registers its
+    definitions with `RegisterARConnectionDef(name, library, factory)`.
   - `TMVCActiveRecord.ExecSQL(SQL, Params): Int64` runs a statement on the current connection, of
     any library, and returns the rows affected (`:name` and `?` markers; strings are bound as
-    Unicode); it replaces
-    `CurrentConnection.ExecSQL`, which is FireDAC-only. `TMVCActiveRecord.CurrentARConnection`
-    returns the current connection as an `IMVCActiveRecordConnection`;
-    `ActiveRecordConnectionsRegistry.CreateConnection(defname)` returns a new connection (yours to
-    free) of the library in use, from a definition.
-  - A project that starts on UniDAC (which has no file format for connection definitions, only the
-    connect string) registers a `TUniConnection` directly: `AddDefaultUniDACConnection(lUniConnection)`,
-    or per request with a UniDAC connect string:
-    `lEngine.Use(UniDACActiveRecordHTTPFilter('ProviderName=PostgreSQL;Server=...;Database=...'))`
-    (UniDAC pooling on; an optional callback sets `SpecificOptions`/`PoolingOptions`).
+    Unicode); it replaces `CurrentConnection.ExecSQL`, which is FireDAC-only.
+    `TMVCActiveRecord.CurrentARConnection` returns the current connection as an
+    `IMVCActiveRecordConnection`; `AsFireDACConnection(lARConn)` returns the `TFDConnection` behind
+    it, `nil` on another library; `ActiveRecordConnectionsRegistry.CreateConnection(defname)`
+    returns a new connection (yours to free) from a definition of any library.
   - On a UniDAC connection the FireDAC-typed getters (`CurrentConnection`, `GetConnectionByName`,
     `ActiveRecordConnectionsRegistry.GetCurrent`/`GetByName`, `TMVCRepository<T>.GetConnection`)
     raise `EMVCActiveRecord`; use `CurrentARConnection`, `GetCurrentConnection`/`GetConnectionByName`
     on the registry or `GetARConnection` on the entity (`IMVCActiveRecordConnection`).
-  - Overrides of `MapTValueToParam` and `MapObjectToParams` run on UniDAC too: parameters are
-    still `TFDParam`/`TFDParams` and are copied onto the UniDAC query.
+  - The code that runs on UniDAC uses no FireDAC type. `MapTValueToParam` and `MapObjectToParams`
+    take `TFDParam`/`TFDParams` and keep running on FireDAC as in 3.4; an entity that overrides them
+    raises `EMVCActiveRecord` on a UniDAC connection, and the message names the entity.
   - `?` markers in `Where`/`Select` work as on FireDAC.
-  - The `SelectDataSet`/`SelectUnidirectionalDataSet` overloads fetch the whole result on UniDAC
-    (a unidirectional UniDAC cursor opens extra sessions on SQL Server and PostgreSQL).
+  - The reads that are forward-only on FireDAC (the loads that fill entities, `GetByPK`,
+    `SelectUnidirectionalDataSet`) are `UniDirectional` on UniDAC, only the current row in memory,
+    on InterBase/Firebird, SQLite and PostgreSQL (with `CursorWithHold` on the query, so the cursor
+    stays on the session of the connection). On MySQL a UniDirectional cursor runs on another
+    session, also inside a transaction, and does not see its rows: there, and on SQL Server and
+    Oracle, they fetch all at open, as in rc11.
+  - On Firebird/InterBase a transaction started while a forward-only dataset is still open
+    (`SelectUnidirectionalDataSet` read in a loop that calls `UseTransactionContext`) raises
+    "Can't perform operation on active transaction": read the dataset to the end first, or use
+    `SelectDataSet`.
+  - The ActiveRecord refresh token store (`TMVCActiveRecordRefreshTokenStore`) and the deprecated
+    `TMVCActiveRecordMiddleware` accept a UniDAC connection definition name.
+  - The queries ActiveRecord runs on UniDAC are read-only and set `ExtendedFieldsInfo=False` on
+    InterBase/Firebird, PostgreSQL and SQLite: ActiveRecord does not read that field information, and
+    with the provider's default every open runs one more catalog query (about 7 times slower on a
+    Firebird read by key).
   - MariaDB reports the backend `mysql`, as on FireDAC.
-  - Sample: `samples/activerecord_showcase/activerecord_showcase_unidac.dproj` is the showcase on
-    UniDAC: the same units and the same FireDAC connection definitions (`ConnectionConfigU`) as the
-    FireDAC project; its `.dpr` only adds the UniDAC units and `UseDataAccessLibrary('unidac')`.
-    SQLite with more than one connection to the file (threads, named connections) needs
-    `LockingMode=lmNormal` (UniDAC's default keeps the file locked, a second connection waits
-    forever) and a `BusyTimeout` (FireDAC waits 10 s, UniDAC 0): the translation sets both.
-  - A `TUniConnection` you configure yourself needs two provider options (a warning is logged when
-    they are missing; a connection built from a FireDAC definition has them):
-    `SpecificOptions.Values['UseUnicode'] := 'True'` on PostgreSQL, MySQL, Firebird/InterBase, SQLite
-    and Oracle (otherwise UniDAC converts the text to the ANSI code page, and an emoji is written and
-    read as `??`; on Oracle an INSERT with a CLOB column also fails with ORA-24816), and
-    `SpecificOptions.Values['EnableMemos'] := 'True'` on Firebird/InterBase (otherwise text blobs are
-    read as binary).
   - On Firebird/InterBase the adapter turns off the per-query AutoCommit inside an explicit
     transaction, so `UseTransactionContext` rolls back as on FireDAC.
+  - Sample: `samples/activerecord_showcase/activerecord_showcase_unidac.dproj` is the showcase on
+    UniDAC: the same units as the FireDAC project, plus `ConnectionConfigUniDACU`, which defines the
+    same connection name with `AddUniDACConnectionDef`.
   - Tested with the whole ActiveRecord suite running on UniDAC: Firebird, PostgreSQL, MariaDB,
     SQL Server and Oracle (Direct mode), plus SQLite (`python -m invoke tests-unidac`).
   - New registry overloads `AddConnection`/`AddDefaultConnection(IMVCActiveRecordConnection,
-    TMVCARConnectionOwnership)` and `(TCustomConnection, Boolean)`, plus `UseDataAccessLibrary` and
-    `CreateConnection`; `IMVCActiveRecordConnections` has eight new methods (code that implements
-    that interface itself must add them). Nothing changes for FireDAC code.
+    TMVCARConnectionOwnership)` and `(TCustomConnection, Boolean)`, plus `CreateConnection`;
+    `IMVCActiveRecordConnections` has seven new methods (code that implements that interface itself
+    must add them). Nothing changes for FireDAC code.
+  - Changed since 3.5.0-silicon-rc11: UniDAC connections are no longer built from FireDAC connection
+    definitions. `UseDataAccessLibrary`, `UniDACConnectionFromFireDACDef`, the unit
+    `MVCFramework.Filters.ActiveRecord.UniDAC` (`UniDACActiveRecordHTTPFilter`) and
+    `IMVCActiveRecordConnection.AsFireDAC` are gone: define the connection for UniDAC (above) and use
+    `ActiveRecordHTTPFilter(name)`, `AsFireDACConnection`. `IMVCActiveRecordCommand` binds
+    parameters through `IMVCARParam` (`Param`, `FindParam`) instead of `TFDParams`.
 
 
 - **`TMVCCSRFMiddleware`: CSRF protection for cookie-authenticated web apps.**
@@ -1669,6 +1700,13 @@ the same socket.
 
 ### Fixed
 
+- **An entity with an integer partition (`[MVCPartition('rating=(integer)1')]`) could not be inserted on
+  PostgreSQL** ("column "rating" is of type integer but expression is of type character varying"):
+  the partition value was bound as a string since 3.4.3. It is bound as an integer again; SQLite,
+  MySQL and Firebird, which converted the string, store the same value as before.
+- **`OKResponse` lost `[MVCSerializeAsSqids]`, `[MVCEnumSerialization]` and `[MVCSerializeAsString]`**:
+  the streaming path of 3.5 wrote an id as a plain integer and an enum by name. A class with one of
+  these attributes on a property is written by the JSON serializer again, as in 3.4.
 - **A NULL or empty text column loaded into a `TGUID` field** raised `'' is not a valid GUID
   value`; it is the empty GUID now, as for a NULL column of a native GUID type.
 - **Loading an entity: a numeric column a driver reports with another type.** A float field into

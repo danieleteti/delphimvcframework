@@ -83,12 +83,10 @@
         </DelphiCompile>
         <DCCReference Include="rtl.dcp"/>
         <DCCReference Include="dbrtl.dcp"/>
-        <DCCReference Include="FireDAC.dcp"/>
         <DCCReference Include="dmvcframeworkRT.dcp"/>
         <DCCReference Include="dac280.dcp"/>
         <DCCReference Include="unidac280.dcp"/>
         <DCCReference Include="..\..\sources\MVCFramework.ActiveRecord.UniDAC.pas"/>
-        <DCCReference Include="..\..\sources\MVCFramework.Filters.ActiveRecord.UniDAC.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

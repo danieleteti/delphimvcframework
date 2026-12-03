@@ -431,7 +431,14 @@ type
     fARConn: IMVCActiveRecordConnection;
     fSQLGenerator: TMVCSQLGenerator;
     fRQL2SQL: TRQL2SQL;
-    function MapNullableTValueToParam(aValue: TValue; const aParam: TFDParam): Boolean;
+    function MapNullableTValueToParam(aValue: TValue; const aParam: IMVCARParam): Boolean;
+    /// <summary>The mapping of a value onto a parameter, for every library (MapTValueToParam on FireDAC).</summary>
+    procedure BindTValueToParam(aValue: TValue; const aParam: IMVCARParam);
+    /// <summary>MapTValueToParam (overridable) on a FireDAC parameter, BindTValueToParam on the others.</summary>
+    procedure MapValueToARParam(const aValue: TValue; const aParam: IMVCARParam);
+    /// <summary>Raises when the class overrides MapTValueToParam or MapObjectToParams: their FireDAC
+    /// parameters do not exist on another library.</summary>
+    procedure CheckNoFireDACParamHooks;
     procedure FillAuditFields(const EntityAction: TMVCEntityAction);
     procedure CollectFieldValidatorErrors(const AErrors: PMVCValidationErrors;
       const EntityAction: TMVCEntityAction);
@@ -1213,16 +1220,11 @@ type
     /// <summary>A connection of any library with an adapter (TFDConnection, TUniConnection, ...).</summary>
     procedure AddConnection(const aName: string; const aConnection: TCustomConnection; const Owns: Boolean = false); overload;
     procedure AddDefaultConnection(const aConnection: TCustomConnection; const Owns: Boolean = false); overload;
-    /// <summary>The connection is created by the data access library in use (UseDataAccessLibrary)
-    /// from the FireDAC connection definition, and owned by the registry.</summary>
+    /// <summary>The connection is created by CreateConnection and owned by the registry.</summary>
     procedure AddDefaultConnection(const aConnectionDefName: String); overload;
     procedure AddConnection(const aName, aConnectionDefName: String); overload;
-    /// <summary>The library that builds the connections of AddConnection(name, defname) and CreateConnection
-    /// from the FireDAC connection definitions: 'firedac' (default), 'unidac' (MVCFramework.ActiveRecord.UniDAC).
-    /// Case-insensitive. Process-wide: call it at startup.</summary>
-    procedure UseDataAccessLibrary(const aName: string);
-    /// <summary>A new connection, owned by the caller, of the data access library in use, from the FireDAC
-    /// connection definition aConnectionDefName.</summary>
+    /// <summary>A new connection, owned by the caller, from the connection definition aConnectionDefName: one
+    /// registered by another library (AddUniDACConnectionDef, ...), otherwise the FireDAC one.</summary>
     function CreateConnection(const aConnectionDefName: string): TCustomConnection;
     procedure RemoveConnection(const aName: string; const RaiseExceptionIfNotAvailable: Boolean = True);
     procedure RemoveDefaultConnection(const RaiseExceptionIfNotAvailable: Boolean = True);
@@ -1255,7 +1257,6 @@ type
     fMREW: TMultiReadExclusiveWriteSynchronizer;
     fConnectionsDict: TDictionary<string, TConnHolder>;
     fCurrentConnectionsByThread: TDictionary<TThreadID, string>;
-    fDataAccessLibrary: string;
     function GetKeyName(const aName: string): string;
     procedure RegisterHolder(const aName: string; const aHolder: TConnHolder);
     function GetHolder(const aName: string): TConnHolder;
@@ -1268,7 +1269,6 @@ type
     procedure AddDefaultConnection(const aConnectionDefName: String); overload;
     procedure AddConnection(const aName: string; const aConnection: TCustomConnection; const aOwns: Boolean = false); overload;
     procedure AddDefaultConnection(const aConnection: TCustomConnection; const aOwns: Boolean = false); overload;
-    procedure UseDataAccessLibrary(const aName: string);
     function CreateConnection(const aConnectionDefName: string): TCustomConnection;
     procedure RemoveConnection(const aName: string; const RaiseExceptionIfNotAvailable: Boolean = True);
     procedure RemoveDefaultConnection(const RaiseExceptionIfNotAvailable: Boolean = True);
@@ -1514,6 +1514,8 @@ function GetBackEndByConnection(aConnection: TFDConnection): string; overload;
 function GetBackEndByConnection(aConnection: TCustomConnection): string; overload;
 /// <summary>Wraps a FireDAC connection for ActiveRecord. The wrapper never owns it.</summary>
 function MVCFireDACConnection(const aConnection: TFDConnection): IMVCActiveRecordConnection;
+/// <summary>The FireDAC connection behind aConnection; nil when it is not a FireDAC one.</summary>
+function AsFireDACConnection(const aConnection: IMVCActiveRecordConnection): TFDConnection;
 
 const
   OBJECT_VERSION_STARTING_VALUE = '1';
@@ -1617,6 +1619,41 @@ begin
 end;
 
 type
+  TMVCFireDACParam = class(TInterfacedObject, IMVCARParam)
+  private
+    fParam: TFDParam;
+  public
+    constructor Create(const aParam: TFDParam);
+    function GetName: string;
+    function GetDataType: TFieldType;
+    procedure SetDataType(const aValue: TFieldType);
+    function GetDataTypeName: string;
+    procedure SetDataTypeName(const aValue: string);
+    function GetParamType: TParamType;
+    procedure SetParamType(const aValue: TParamType);
+    function GetIsNull: Boolean;
+    function GetValue: Variant;
+    procedure SetValue(const aValue: Variant);
+    function GetAsString: string;
+    procedure SetAsString(const aValue: string);
+    procedure SetAsWideString(const aValue: string);
+    procedure SetAsMemo(const aValue: AnsiString);
+    procedure SetAsWideMemo(const aValue: string);
+    procedure SetAsInteger(const aValue: Integer);
+    procedure SetAsLargeInt(const aValue: Int64);
+    procedure SetAsBoolean(const aValue: Boolean);
+    procedure SetAsFloat(const aValue: Double);
+    procedure SetAsCurrency(const aValue: Currency);
+    procedure SetAsDate(const aValue: TDateTime);
+    procedure SetAsTime(const aValue: TDateTime);
+    procedure SetAsDateTime(const aValue: TDateTime);
+    procedure SetAsSQLTimeStamp(const aValue: TSQLTimeStamp);
+    procedure SetAsGuid(const aValue: TGUID);
+    procedure LoadFromStream(const aStream: TStream; const aBlobType: TFieldType);
+    procedure Clear;
+    function NativeParam: TObject;
+  end;
+
   TMVCFireDACCommand = class(TInterfacedObject, IMVCActiveRecordCommand)
   private
     fQuery: TFDQuery;
@@ -1625,7 +1662,10 @@ type
   public
     constructor Create(const aConnection: TFDConnection; const aSQL: string; const aOptions: TMVCARCommandOptions);
     destructor Destroy; override;
-    function Params: TFDParams;
+    function ParamCount: Integer;
+    function Param(const aIndex: Integer): IMVCARParam;
+    function FindParam(const aName: string): IMVCARParam;
+    function NativeParams: TObject;
     procedure Execute;
     function Open: TDataSet;
     function DetachDataSet: TDataSet;
@@ -1645,7 +1685,6 @@ type
     procedure Rollback;
     function InTransaction: Boolean;
     function ConnectionObject: TCustomConnection;
-    function AsFireDAC: TFDConnection;
   end;
 
 function MVCFireDACConnection(const aConnection: TFDConnection): IMVCActiveRecordConnection;
@@ -1656,6 +1695,162 @@ end;
 function FireDACAdapter(const aConnection: TCustomConnection): IMVCActiveRecordConnection;
 begin
   Result := MVCFireDACConnection(aConnection as TFDConnection);
+end;
+
+function AsFireDACConnection(const aConnection: IMVCActiveRecordConnection): TFDConnection;
+begin
+  if aConnection.ConnectionObject is TFDConnection then
+    Result := TFDConnection(aConnection.ConnectionObject)
+  else
+    Result := nil;
+end;
+
+{ TMVCFireDACParam }
+
+constructor TMVCFireDACParam.Create(const aParam: TFDParam);
+begin
+  inherited Create;
+  fParam := aParam;
+end;
+
+function TMVCFireDACParam.GetName: string;
+begin
+  Result := fParam.Name;
+end;
+
+function TMVCFireDACParam.GetDataType: TFieldType;
+begin
+  Result := fParam.DataType;
+end;
+
+procedure TMVCFireDACParam.SetDataType(const aValue: TFieldType);
+begin
+  fParam.DataType := aValue;
+end;
+
+function TMVCFireDACParam.GetDataTypeName: string;
+begin
+  Result := fParam.DataTypeName;
+end;
+
+procedure TMVCFireDACParam.SetDataTypeName(const aValue: string);
+begin
+  fParam.DataTypeName := aValue;
+end;
+
+function TMVCFireDACParam.GetParamType: TParamType;
+begin
+  Result := fParam.ParamType;
+end;
+
+procedure TMVCFireDACParam.SetParamType(const aValue: TParamType);
+begin
+  fParam.ParamType := aValue;
+end;
+
+function TMVCFireDACParam.GetIsNull: Boolean;
+begin
+  Result := fParam.IsNull;
+end;
+
+function TMVCFireDACParam.GetValue: Variant;
+begin
+  Result := fParam.Value;
+end;
+
+procedure TMVCFireDACParam.SetValue(const aValue: Variant);
+begin
+  fParam.Value := aValue;
+end;
+
+function TMVCFireDACParam.GetAsString: string;
+begin
+  Result := fParam.AsString;
+end;
+
+procedure TMVCFireDACParam.SetAsString(const aValue: string);
+begin
+  fParam.AsString := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsWideString(const aValue: string);
+begin
+  fParam.AsWideString := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsMemo(const aValue: AnsiString);
+begin
+  fParam.AsMemo := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsWideMemo(const aValue: string);
+begin
+  fParam.AsWideMemo := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsInteger(const aValue: Integer);
+begin
+  fParam.AsInteger := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsLargeInt(const aValue: Int64);
+begin
+  fParam.AsLargeInt := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsBoolean(const aValue: Boolean);
+begin
+  fParam.AsBoolean := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsFloat(const aValue: Double);
+begin
+  fParam.AsFloat := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsCurrency(const aValue: Currency);
+begin
+  fParam.AsCurrency := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsDate(const aValue: TDateTime);
+begin
+  fParam.AsDate := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsTime(const aValue: TDateTime);
+begin
+  fParam.AsTime := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsDateTime(const aValue: TDateTime);
+begin
+  fParam.AsDateTime := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsSQLTimeStamp(const aValue: TSQLTimeStamp);
+begin
+  fParam.AsSQLTimeStamp := aValue;
+end;
+
+procedure TMVCFireDACParam.SetAsGuid(const aValue: TGUID);
+begin
+  fParam.AsGUID := aValue;
+end;
+
+procedure TMVCFireDACParam.LoadFromStream(const aStream: TStream; const aBlobType: TFieldType);
+begin
+  fParam.LoadFromStream(aStream, aBlobType);
+end;
+
+procedure TMVCFireDACParam.Clear;
+begin
+  fParam.Clear;
+end;
+
+function TMVCFireDACParam.NativeParam: TObject;
+begin
+  Result := fParam;
 end;
 
 function NewFireDACConnection(const aConnectionDefName: string): TCustomConnection;
@@ -1690,7 +1885,28 @@ begin
   inherited;
 end;
 
-function TMVCFireDACCommand.Params: TFDParams;
+function TMVCFireDACCommand.ParamCount: Integer;
+begin
+  Result := fQuery.Params.Count;
+end;
+
+function TMVCFireDACCommand.Param(const aIndex: Integer): IMVCARParam;
+begin
+  Result := TMVCFireDACParam.Create(fQuery.Params[aIndex]);
+end;
+
+function TMVCFireDACCommand.FindParam(const aName: string): IMVCARParam;
+var
+  lParam: TFDParam;
+begin
+  lParam := fQuery.Params.FindParam(aName);
+  if lParam = nil then
+    Result := nil
+  else
+    Result := TMVCFireDACParam.Create(lParam);
+end;
+
+function TMVCFireDACCommand.NativeParams: TObject;
 begin
   Result := fQuery.Params;
 end;
@@ -1763,11 +1979,6 @@ begin
 end;
 
 function TMVCFireDACConnection.ConnectionObject: TCustomConnection;
-begin
-  Result := fConnection;
-end;
-
-function TMVCFireDACConnection.AsFireDAC: TFDConnection;
 begin
   Result := fConnection;
 end;
@@ -1860,7 +2071,7 @@ var
   lConnHolder: TConnHolder;
   lFDConnection: TFDConnection;
 begin
-  lFDConnection := aConnection.AsFireDAC;
+  lFDConnection := AsFireDACConnection(aConnection);
   { If the transaction is not started, initialize TxIsolation as ReadCommitted }
   if (lFDConnection <> nil) and (lFDConnection.Transaction = nil) then
   begin
@@ -1890,16 +2101,12 @@ begin
   AddConnection('default', aConnection, aOwns);
 end;
 
-procedure TMVCConnectionsRepository.UseDataAccessLibrary(const aName: string);
-begin
-  ARDataAccessLibrary(aName); // raises when it is not registered
-  fDataAccessLibrary := aName.ToLower;
-end;
-
 function TMVCConnectionsRepository.CreateConnection(const aConnectionDefName: string): TCustomConnection;
 begin
-  // looked up on each call: a library unit unregisters itself in its finalization
-  Result := ARDataAccessLibrary(fDataAccessLibrary)(aConnectionDefName);
+  if IsARConnectionDef(aConnectionDefName) then
+    Result := CreateARConnectionFromDef(aConnectionDefName)
+  else
+    Result := NewFireDACConnection(aConnectionDefName);
 end;
 
 procedure TMVCConnectionsRepository.AddConnection(const aName,
@@ -1930,7 +2137,6 @@ begin
   fMREW := TMultiReadExclusiveWriteSynchronizer.Create;
   fConnectionsDict := TDictionary<string, TConnHolder>.Create;
   fCurrentConnectionsByThread := TDictionary<TThreadID, string>.Create;
-  fDataAccessLibrary := 'firedac';
 end;
 
 destructor TMVCConnectionsRepository.Destroy;
@@ -2178,7 +2384,7 @@ function TMVCActiveRecord.ExecNonQuery(const SQL: string; RefreshAutoGenerated: 
 var
   lCmd: IMVCActiveRecordCommand;
   lDS: TDataSet;
-  lPar: TFDParam;
+  lPar: IMVCARParam;
   lPair: TPair<TRTTIField, TFieldInfo>;
   lValue: TValue;
   lSQL: string;
@@ -2192,7 +2398,7 @@ var
   lAutoGenPK: TMVCPKInfo;
   lVarRec: TVarRec;
   lPKAsString: string;
-  lOutPar: TFDParam;
+  lOutPar: IMVCARParam;
   lRowsAffectedSQL: string;
 begin
   // Decide whether the statement returns a result set we must consume:
@@ -2222,31 +2428,34 @@ begin
   OnBeforeExecuteSQL(lSQL);
   if lRowsAffectedSQL <> '' then
     lSQL := lSQL + ';' + sLineBreak + lRowsAffectedSQL;
-  lCmd := GetARConnection.CreateCommand(lSQL, [coUnidirectional, coDirectExecute]);
+  lCmd := GetARConnection.CreateCommand(lSQL, [coDirectExecute]); // at most one row back: no cursor to stream
   try
     lHandled := false;
 
-    MapObjectToParams(lCmd.Params, lHandled);
+    if lCmd.NativeParams is TFDParams then
+      MapObjectToParams(TFDParams(lCmd.NativeParams), lHandled)
+    else
+      CheckNoFireDACParamHooks;
     if not lHandled then
     begin
       { partitioning }
       for I := 0 to GetPartitionInfo.FieldNames.Count - 1 do
       begin
-        lPar := lCmd.Params.FindParam(SQLGenerator.GetParamNameForSQL(GetPartitionInfo.FieldNames[I]));
+        lPar := lCmd.FindParam(SQLGenerator.GetParamNameForSQL(GetPartitionInfo.FieldNames[I]));
         if lPar <> nil then
         begin
           if GetPartitionInfo.FieldTypes[I] in [ftInteger, ftLargeint] then // the parser stores ftLargeint
             lValue := StrToInt64(GetPartitionInfo.FieldValues[I])
           else
             lValue := GetPartitionInfo.FieldValues[I];
-          MapTValueToParam(lValue, lPar);
+          MapValueToARParam(lValue, lPar);
         end
       end;
       { end-partitioning }
 
       for lPair in fTableMap.fMap do
       begin
-        lPar := lCmd.Params.FindParam(SQLGenerator.GetParamNameForSQL(lPair.Value.FieldName));
+        lPar := lCmd.FindParam(SQLGenerator.GetParamNameForSQL(lPair.Value.FieldName));
         if (lPar <> nil) and (lpair.Value.Insertable or lpair.Value.Updatable) then
         begin
           lValue := lPair.Key.GetValue(Self);
@@ -2254,14 +2463,14 @@ begin
           // GetInfoByFieldName() was a redundant O(N) scan returning the same
           // object, making the per-save bind loop O(N^2) on the hot path.
           lPar.DataTypeName := lPair.Value.DataTypeName;
-          MapTValueToParam(lValue, lPar);
+          MapValueToARParam(lValue, lPar);
         end
       end;
 
       // Bind every primary-key column (single-PK: exactly one iteration, identical to before).
       for lPKIdx := 0 to High(fTableMap.fPrimaryKeys) do
       begin
-        lPar := lCmd.Params.FindParam(SQLGenerator.GetParamNameForSQL(fTableMap.fPrimaryKeys[lPKIdx].FieldName));
+        lPar := lCmd.FindParam(SQLGenerator.GetParamNameForSQL(fTableMap.fPrimaryKeys[lPKIdx].FieldName));
         if lPar <> nil then
         begin
           if lPar.DataType = ftUnknown then
@@ -2269,7 +2478,7 @@ begin
             { TODO -oDanieleT -cGeneral : Let's find a smarter way to do this if the engine cannot recognize parameter's datatype }
             lPar.DataType := fTableMap.fPrimaryKeys[lPKIdx].FieldType;
           end;
-          MapTValueToParam(fTableMap.fPrimaryKeys[lPKIdx].RTTIField.GetValue(Self), lPar);
+          MapValueToARParam(fTableMap.fPrimaryKeys[lPKIdx].RTTIField.GetValue(Self), lPar);
         end;
       end;
     end;
@@ -2283,7 +2492,7 @@ begin
       if lShouldRefreshPK then
       begin
         lAutoGenPK := fTableMap.fPrimaryKeys[fTableMap.fAutoGenPKIndex];
-        lOutPar := lCmd.Params.FindParam(SQLGenerator.GetParamNameForSQL(lAutoGenPK.FieldName) + '_out');
+        lOutPar := lCmd.FindParam(SQLGenerator.GetParamNameForSQL(lAutoGenPK.FieldName) + '_out');
         if lOutPar <> nil then
         begin
           lOutPar.ParamType := ptOutput;
@@ -3647,8 +3856,8 @@ var
   lDS: TDataSet;
 begin
   lConn := ActiveRecordConnectionsRegistry.GetCurrentConnection;
-  if lConn.AsFireDAC <> nil then
-    Exit(lConn.AsFireDAC.ExecSQLScalar(SQL, Params)); // as before, on FireDAC
+  if AsFireDACConnection(lConn) <> nil then
+    Exit(AsFireDACConnection(lConn).ExecSQLScalar(SQL, Params)); // as before, on FireDAC
   lCmd := lConn.CreateCommand(SQL, []);
   lCmd.OpenWithValues(Params, []);
   lDS := lCmd.DetachDataSet;
@@ -3816,10 +4025,10 @@ var
   I: Integer;
 begin
   lCmd := CurrentARConnection.CreateCommand(SQL, []);
-  if Length(Params) > lCmd.Params.Count then
-    raise EMVCActiveRecord.CreateFmt('ExecSQL: %d values for %d parameters', [Length(Params), lCmd.Params.Count]);
+  if Length(Params) > lCmd.ParamCount then
+    raise EMVCActiveRecord.CreateFmt('ExecSQL: %d values for %d parameters', [Length(Params), lCmd.ParamCount]);
   for I := 0 to High(Params) do
-    SetARParamValue(lCmd.Params[I], Params[I]);
+    SetARParamValue(lCmd.Param(I), Params[I]);
   lCmd.Execute;
   Result := lCmd.RowsAffected;
 end;
@@ -3831,7 +4040,7 @@ end;
 
 function TMVCActiveRecord.GetConnection: TFDConnection;
 begin
-  Result := GetARConnection.AsFireDAC;
+  Result := AsFireDACConnection(GetARConnection);
   if Result = nil then
     raise EMVCActiveRecord.Create('This entity uses a non-FireDAC connection: use GetARConnection');
 end;
@@ -4123,7 +4332,38 @@ begin
   // do nothing
 end;
 
-function TMVCActiveRecord.MapNullableTValueToParam(aValue: TValue; const aParam: TFDParam): Boolean;
+type
+  TMapTValueToParam = procedure(aValue: TValue; const aParam: TFDParam) of object;
+
+procedure TMVCActiveRecord.CheckNoFireDACParamHooks;
+type
+  TMapObjectToParams = procedure(const Params: TFDParams; var Handled: Boolean) of object;
+var
+  lMapTValue: TMapTValueToParam;
+  lMapObject: TMapObjectToParams;
+begin
+  lMapTValue := MapTValueToParam;
+  lMapObject := MapObjectToParams;
+  if (TMethod(lMapTValue).Code <> @TMVCActiveRecord.MapTValueToParam) or
+    (TMethod(lMapObject).Code <> @TMVCActiveRecord.MapObjectToParams) then
+    raise EMVCActiveRecord.CreateFmt('%s overrides MapTValueToParam or MapObjectToParams, which bind FireDAC ' +
+      'parameters: it works on FireDAC connections only', [ClassName]);
+end;
+
+procedure TMVCActiveRecord.MapValueToARParam(const aValue: TValue; const aParam: IMVCARParam);
+var
+  lMapTValue: TMapTValueToParam;
+begin
+  // the FireDAC hook only when the class overrides it: the base one would wrap aParam's TFDParam again,
+  // one more object for every parameter of every statement
+  lMapTValue := MapTValueToParam;
+  if (TMethod(lMapTValue).Code <> @TMVCActiveRecord.MapTValueToParam) and (aParam.NativeParam is TFDParam) then
+    lMapTValue(aValue, TFDParam(aParam.NativeParam))
+  else
+    BindTValueToParam(aValue, aParam);
+end;
+
+function TMVCActiveRecord.MapNullableTValueToParam(aValue: TValue; const aParam: IMVCARParam): Boolean;
 var
   lNullableType: TNullableType;
 begin
@@ -4351,10 +4591,20 @@ begin
 
   // the nullable value contains a value, so let's call
   // the "non nullable" version of this procedure
-  MapTValueToParam(aValue, aParam);
+  MapValueToARParam(aValue, aParam);
 end;
 
 procedure TMVCActiveRecord.MapTValueToParam(aValue: TValue; const aParam: TFDParam);
+var
+  lParam: IMVCARParam;
+begin
+  // a local, not TMVCFireDACParam.Create(aParam) as the argument: passed to a const interface
+  // parameter the new object would never be reference counted, and never freed
+  lParam := TMVCFireDACParam.Create(aParam);
+  BindTValueToParam(aValue, lParam);
+end;
+
+procedure TMVCActiveRecord.BindTValueToParam(aValue: TValue; const aParam: IMVCARParam);
 const
   MAX_STRING_PARAM_LENGTH = 1000; { Arbitrary value }
 var
@@ -7800,11 +8050,9 @@ gCurrentUsersLock := TMultiReadExclusiveWriteSynchronizer.Create;
 gCtx := TRttiContext.Create;
 gCtx.FindType('');
 RegisterARConnectionAdapter(TFDConnection, FireDACAdapter);
-RegisterARDataAccessLibrary('firedac', NewFireDACConnection);
 
 finalization
 
-UnregisterARDataAccessLibrary('firedac');
 UnregisterARConnectionAdapter(TFDConnection);
 gCtx.Free;
 gCurrentUsersLock.Free;

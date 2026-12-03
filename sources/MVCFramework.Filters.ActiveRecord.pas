@@ -71,8 +71,11 @@ function DatabaseSessionHTTPFilter(const ATimeoutInMinutes: Integer = 0;
 // the action does not leak the connection. The connection definitions file is
 // loaded once per process (an empty AConnectionDefFileName skips it). The
 // second overload adds connections: AAdditionalARConnectionNames are the names
-// the code uses, AAdditionalConnectionDefNames the FireDAC definitions behind
-// them, same length.
+// the code uses, AAdditionalConnectionDefNames the definitions behind them,
+// same length. A definition name registered by another library
+// (AddUniDACConnectionDef, ...) is that library's; the others are FireDAC
+// connection definitions. When every name is another library's, FireDAC and
+// its definitions file are not used.
 //
 //   lEngine.Use(ActiveRecordHTTPFilter('mydb', 'FDConnectionDefs.ini'));
 function ActiveRecordHTTPFilter(const ADefaultConnectionDefName: string;
@@ -90,6 +93,7 @@ uses
   MVCFramework.Commons,                        // EMVCConfigException
   MVCFramework.Logger,                         // LogE
   MVCFramework.ActiveRecord,                   // ActiveRecordConnectionsRegistry
+  MVCFramework.ActiveRecord.Connection,        // IsARConnectionDef
   MVCFramework.Session.Database;               // TMVCWebSessionDatabaseFactory
 
 type
@@ -133,6 +137,8 @@ end;
 
 procedure TActiveRecordConnections.CheckConnectionDef(const AConnectionDefName: string);
 begin
+  if IsARConnectionDef(AConnectionDefName) then
+    Exit;
   if not FDManager.IsConnectionDef(AConnectionDefName) then
   begin
     // the full path goes to the log, the client gets the file name
@@ -146,9 +152,21 @@ end;
 procedure TActiveRecordConnections.EnsureLoaded;
 var
   lConnectionDefName: string;
+  lUsesFireDAC: Boolean;
 begin
   if fLoaded then
     Exit;
+  if Length(fARConnectionNames) <> Length(fConnectionDefNames) then
+    raise EMVCConfigException.Create(
+      'AdditionalARConnectionNames must have the same length of AdditionalConnectionDefNames');
+  lUsesFireDAC := (fDefaultConnectionDefName <> '') and not IsARConnectionDef(fDefaultConnectionDefName);
+  for lConnectionDefName in fConnectionDefNames do
+    lUsesFireDAC := lUsesFireDAC or not IsARConnectionDef(lConnectionDefName);
+  if not lUsesFireDAC then
+  begin
+    fLoaded := True;
+    Exit;
+  end;
   // FDManager is shared by every filter of the process: it is the lock
   TMonitor.Enter(FDManager);
   try
@@ -163,9 +181,6 @@ begin
     end;
     if fDefaultConnectionDefName <> '' then
       CheckConnectionDef(fDefaultConnectionDefName);
-    if Length(fARConnectionNames) <> Length(fConnectionDefNames) then
-      raise EMVCConfigException.Create(
-        'AdditionalARConnectionNames must have the same length of AdditionalConnectionDefNames');
     for lConnectionDefName in fConnectionDefNames do
       CheckConnectionDef(lConnectionDefName);
     fLoaded := True;

@@ -1,13 +1,15 @@
 program activerecord_showcase_unidac;
 
-// The same showcase on Devart UniDAC: same units and the same FireDAC connection definitions
-// (ConnectionConfigU). What changes is this file: the UniDAC units and UseDataAccessLibrary.
+// The same showcase on Devart UniDAC: same units, same connection name (CON_DEF_NAME).
+// What changes is this file: the UniDAC units and ConnectionConfigUniDACU, which defines
+// CON_DEF_NAME as a UniDAC connection.
 
 uses
   Vcl.Forms,
   MainFormU in 'MainFormU.pas' {MainForm},
   EntitiesU in 'EntitiesU.pas',
   ConnectionConfigU in 'ConnectionConfigU.pas',
+  ConnectionConfigUniDACU in 'ConnectionConfigUniDACU.pas',
   MVCFramework.RQL.AST2FirebirdSQL in '..\..\sources\MVCFramework.RQL.AST2FirebirdSQL.pas',
   MVCFramework.SQLGenerators.MySQL in '..\..\sources\MVCFramework.SQLGenerators.MySQL.pas',
   MVCFramework.SQLGenerators.Firebird in '..\..\sources\MVCFramework.SQLGenerators.Firebird.pas',
@@ -37,7 +39,6 @@ uses
 
 begin
   ReportMemoryLeaksOnShutdown := True;
-  ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac');
   Application.Initialize;
   Application.MainFormOnTaskbar := True;
   Application.CreateForm(TMainForm, MainForm);

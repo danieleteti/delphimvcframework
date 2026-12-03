@@ -33,13 +33,11 @@ package dmvcframeworkUniDAC;
 requires
   rtl,
   dbrtl,
-  FireDAC,
   dmvcframeworkRT,
   dac290,
   unidac290;
 
 contains
-  MVCFramework.ActiveRecord.UniDAC in '..\..\sources\MVCFramework.ActiveRecord.UniDAC.pas',
-  MVCFramework.Filters.ActiveRecord.UniDAC in '..\..\sources\MVCFramework.Filters.ActiveRecord.UniDAC.pas';
+  MVCFramework.ActiveRecord.UniDAC in '..\..\sources\MVCFramework.ActiveRecord.UniDAC.pas';
 
 end.

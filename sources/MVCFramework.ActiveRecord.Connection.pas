@@ -22,17 +22,19 @@
 //
 // ***************************************************************************
 //
-// The connection and the command TMVCActiveRecord works with, independent of the
+/// The connection and the command TMVCActiveRecord works with, independent of the
 // data access library. The FireDAC implementation is in MVCFramework.ActiveRecord
-// (MVCFireDACConnection); others live in their own packages.
+// (MVCFireDACConnection); others live in their own packages. This unit uses no
+// data access library.
 //
-// Parameters are TFDParams on every library: ActiveRecord binds them as it always
-// did, and an implementation for another library copies them onto its own.
+// ActiveRecord binds the parameters through IMVCARParam: each library implements
+// it on its own parameter objects.
 //
 // Each library registers, in the initialization of its unit, an adapter for its
-// connection class (MVCActiveRecordConnection picks it) and a data access library
-// that builds a connection from a FireDAC connection definition
-// (ActiveRecordConnectionsRegistry.UseDataAccessLibrary selects it).
+// connection class (MVCActiveRecordConnection picks it). A library can also register
+// named connection definitions (RegisterARConnectionDef): AddConnection(name, defname),
+// AddDefaultConnection(defname) and the ActiveRecord filters build their connections
+// from them, and from the FireDAC connection definitions for the other names.
 
 unit MVCFramework.ActiveRecord.Connection;
 
@@ -40,10 +42,10 @@ interface
 
 uses
   System.SysUtils,
+  System.Classes,
   System.Generics.Collections,
   Data.DB,
-  FireDAC.Stan.Param,
-  FireDAC.Comp.Client;
+  Data.SqlTimSt;
 
 type
   EMVCActiveRecordAdapter = class(Exception)
@@ -54,9 +56,72 @@ type
 
   TMVCARConnectionOwnership = (aoBorrowed, aoOwned);
 
+  /// <summary>A parameter of a command, whatever the library. The setters work as the TParam ones of the
+  /// same name: each sets the data type and the value.</summary>
+  IMVCARParam = interface
+    ['{60CCAC97-3BB2-4D9B-B9F5-F7342953A3BC}']
+    function GetName: string;
+    function GetDataType: TFieldType;
+    procedure SetDataType(const aValue: TFieldType);
+    function GetDataTypeName: string;
+    procedure SetDataTypeName(const aValue: string);
+    function GetParamType: TParamType;
+    procedure SetParamType(const aValue: TParamType);
+    function GetIsNull: Boolean;
+    function GetValue: Variant;
+    procedure SetValue(const aValue: Variant);
+    function GetAsString: string;
+    procedure SetAsString(const aValue: string);
+    procedure SetAsWideString(const aValue: string);
+    procedure SetAsMemo(const aValue: AnsiString);
+    procedure SetAsWideMemo(const aValue: string);
+    procedure SetAsInteger(const aValue: Integer);
+    procedure SetAsLargeInt(const aValue: Int64);
+    procedure SetAsBoolean(const aValue: Boolean);
+    procedure SetAsFloat(const aValue: Double);
+    procedure SetAsCurrency(const aValue: Currency);
+    procedure SetAsDate(const aValue: TDateTime);
+    procedure SetAsTime(const aValue: TDateTime);
+    procedure SetAsDateTime(const aValue: TDateTime);
+    procedure SetAsSQLTimeStamp(const aValue: TSQLTimeStamp);
+    procedure SetAsGuid(const aValue: TGUID);
+    procedure LoadFromStream(const aStream: TStream; const aBlobType: TFieldType);
+    /// <summary>Null, keeping the data type.</summary>
+    procedure Clear;
+    /// <summary>The parameter object of the library (TFDParam, ...); nil when there is none.</summary>
+    function NativeParam: TObject;
+    property Name: string read GetName;
+    property DataType: TFieldType read GetDataType write SetDataType;
+    /// <summary>The column type name the entity declares (MVCTableField); '' when none.</summary>
+    property DataTypeName: string read GetDataTypeName write SetDataTypeName;
+    property ParamType: TParamType read GetParamType write SetParamType;
+    property IsNull: Boolean read GetIsNull;
+    property Value: Variant read GetValue write SetValue;
+    property AsString: string read GetAsString write SetAsString;
+    property AsWideString: string write SetAsWideString;
+    property AsMemo: AnsiString write SetAsMemo;
+    property AsWideMemo: string write SetAsWideMemo;
+    property AsInteger: Integer write SetAsInteger;
+    property AsLargeInt: Int64 write SetAsLargeInt;
+    property AsBoolean: Boolean write SetAsBoolean;
+    property AsFloat: Double write SetAsFloat;
+    property AsCurrency: Currency write SetAsCurrency;
+    property AsDate: TDateTime write SetAsDate;
+    property AsTime: TDateTime write SetAsTime;
+    property AsDateTime: TDateTime write SetAsDateTime;
+    property AsSQLTimeStamp: TSQLTimeStamp write SetAsSQLTimeStamp;
+    property AsGuid: TGUID write SetAsGuid;
+  end;
+
   IMVCActiveRecordCommand = interface
-    ['{ADC95417-B380-4504-8864-2F2EFB3B0141}']
-    function Params: TFDParams;
+    ['{392C89B5-1D3E-4A5C-BDE0-E132191AEE39}']
+    /// <summary>One parameter per distinct name, in order of first appearance.</summary>
+    function ParamCount: Integer;
+    function Param(const aIndex: Integer): IMVCARParam;
+    /// <summary>nil when the statement has no parameter aName (case-insensitive).</summary>
+    function FindParam(const aName: string): IMVCARParam;
+    /// <summary>The parameter collection of the library (TFDParams, ...); nil when there is none.</summary>
+    function NativeParams: TObject;
     procedure Execute;
     /// <summary>The command owns the dataset.</summary>
     function Open: TDataSet;
@@ -67,7 +132,7 @@ type
   end;
 
   IMVCActiveRecordConnection = interface
-    ['{870CA240-2F33-4D34-8754-7A0F7E68B2FC}']
+    ['{07C6F86C-3560-44B4-AD6B-9B011F7F33FE}']
     function CreateCommand(const aSQL: string; const aOptions: TMVCARCommandOptions): IMVCActiveRecordCommand;
     /// <summary>One of the TMVCActiveRecordBackEnd values; connects if needed.</summary>
     function GetBackEnd: string;
@@ -76,17 +141,15 @@ type
     procedure Rollback;
     function InTransaction: Boolean;
     function ConnectionObject: TCustomConnection;
-    /// <summary>nil when the connection is not a FireDAC one.</summary>
-    function AsFireDAC: TFDConnection;
   end;
 
   TMVCARConnectionAdapterFactory = reference to function(const aConnection: TCustomConnection): IMVCActiveRecordConnection;
-  /// <summary>A new connection, owned by the caller, built from the FireDAC connection definition aConnectionDefName.</summary>
-  TMVCARConnectionDefFactory = reference to function(const aConnectionDefName: string): TCustomConnection;
+  /// <summary>A new connection, owned by the caller.</summary>
+  TMVCARConnectionFactory = reference to function: TCustomConnection;
 
 /// <summary>Assigns a value of unknown type. A string is bound as Unicode, as the fields of an entity are: left to
-/// itself TFDParam makes it an ftString and converts it to ANSI.</summary>
-procedure SetARParamValue(const aParam: TFDParam; const aValue: Variant);
+/// itself a parameter makes it an ftString and converts it to ANSI.</summary>
+procedure SetARParamValue(const aParam: IMVCARParam; const aValue: Variant);
 
 /// <summary>Register in the initialization of the adapter unit, unregister in its finalization.</summary>
 procedure RegisterARConnectionAdapter(aConnectionClass: TClass; aFactory: TMVCARConnectionAdapterFactory);
@@ -95,23 +158,26 @@ procedure UnregisterARConnectionAdapter(aConnectionClass: TClass);
 /// aConnection. Raises EMVCActiveRecordAdapter, naming the unit to add, when there is none.</summary>
 function MVCActiveRecordConnection(const aConnection: TCustomConnection): IMVCActiveRecordConnection;
 
-/// <summary>aName is case-insensitive ('firedac', 'unidac'). Register in the initialization of the library unit,
-/// unregister in its finalization.</summary>
-procedure RegisterARDataAccessLibrary(const aName: string; aFactory: TMVCARConnectionDefFactory);
-procedure UnregisterARDataAccessLibrary(const aName: string);
-/// <summary>Raises EMVCActiveRecordAdapter when aName is not registered.</summary>
-function ARDataAccessLibrary(const aName: string): TMVCARConnectionDefFactory;
+/// <summary>A named connection definition of a library other than FireDAC (aLibrary: 'unidac', ...). The name is
+/// case-insensitive and wins over a FireDAC connection definition with the same name. Raises
+/// EMVCActiveRecordAdapter when aName is already defined. Register at startup, before the first request.</summary>
+procedure RegisterARConnectionDef(const aName, aLibrary: string; aFactory: TMVCARConnectionFactory);
+procedure UnregisterARConnectionDef(const aName: string);
+function IsARConnectionDef(const aName: string): Boolean;
+/// <summary>A new connection, owned by the caller, from the definition aName. Raises EMVCActiveRecordAdapter
+/// when aName is not defined.</summary>
+function CreateARConnectionFromDef(const aName: string): TCustomConnection;
 
 implementation
 
 uses
   System.Variants;
 
-// shortcut: no lock, registration is meant for initialization/finalization sections; add one if libraries
-// ever get registered while requests run
+// shortcut: no lock, adapters and definitions are registered at startup (initialization, before the
+// server listens); add one if they ever get registered while requests run
 var
   gAdapters: TDictionary<TClass, TMVCARConnectionAdapterFactory>;
-  gLibraries: TDictionary<string, TMVCARConnectionDefFactory>;
+  gConnectionDefs: TDictionary<string, TPair<string, TMVCARConnectionFactory>>;
 
 type
   TAdapterUnit = record
@@ -125,7 +191,7 @@ const
     (ConnectionClassName: 'TFDConnection'; UnitName: 'MVCFramework.ActiveRecord'),
     (ConnectionClassName: 'TUniConnection'; UnitName: 'MVCFramework.ActiveRecord.UniDAC (package dmvcframeworkUniDAC)'));
 
-procedure SetARParamValue(const aParam: TFDParam; const aValue: Variant);
+procedure SetARParamValue(const aParam: IMVCARParam; const aValue: Variant);
 begin
   if (aParam.DataType = ftUnknown) and VarIsStr(aValue) then
     aParam.DataType := ftWideString;
@@ -177,35 +243,45 @@ begin
   raise EMVCActiveRecordAdapter.Create(MissingAdapterMessage(aConnection));
 end;
 
-procedure RegisterARDataAccessLibrary(const aName: string; aFactory: TMVCARConnectionDefFactory);
+procedure RegisterARConnectionDef(const aName, aLibrary: string; aFactory: TMVCARConnectionFactory);
+var
+  lDef: TPair<string, TMVCARConnectionFactory>;
 begin
-  gLibraries.AddOrSetValue(aName.ToLower, aFactory);
+  if aName.Trim.IsEmpty then
+    raise EMVCActiveRecordAdapter.Create('A connection definition needs a name');
+  if gConnectionDefs.TryGetValue(aName.ToLower, lDef) then
+    raise EMVCActiveRecordAdapter.CreateFmt('The connection definition "%s" is already defined (%s)',
+      [aName, lDef.Key]);
+  gConnectionDefs.Add(aName.ToLower, TPair<string, TMVCARConnectionFactory>.Create(aLibrary, aFactory));
 end;
 
-procedure UnregisterARDataAccessLibrary(const aName: string);
+procedure UnregisterARConnectionDef(const aName: string);
 begin
-  gLibraries.Remove(aName.ToLower);
+  gConnectionDefs.Remove(aName.ToLower);
 end;
 
-function ARDataAccessLibrary(const aName: string): TMVCARConnectionDefFactory;
+function IsARConnectionDef(const aName: string): Boolean;
 begin
-  if not gLibraries.TryGetValue(aName.ToLower, Result) then
-  begin
-    if SameText(aName, 'unidac') then
-      raise EMVCActiveRecordAdapter.Create('Unknown data access library "unidac": add ' +
-        'MVCFramework.ActiveRecord.UniDAC (package dmvcframeworkUniDAC) to the uses clause');
-    raise EMVCActiveRecordAdapter.CreateFmt('Unknown data access library "%s"', [aName]);
-  end;
+  Result := gConnectionDefs.ContainsKey(aName.ToLower);
+end;
+
+function CreateARConnectionFromDef(const aName: string): TCustomConnection;
+var
+  lDef: TPair<string, TMVCARConnectionFactory>;
+begin
+  if not gConnectionDefs.TryGetValue(aName.ToLower, lDef) then
+    raise EMVCActiveRecordAdapter.CreateFmt('Unknown connection definition "%s"', [aName]);
+  Result := lDef.Value();
 end;
 
 initialization
 
 gAdapters := TDictionary<TClass, TMVCARConnectionAdapterFactory>.Create;
-gLibraries := TDictionary<string, TMVCARConnectionDefFactory>.Create;
+gConnectionDefs := TDictionary<string, TPair<string, TMVCARConnectionFactory>>.Create;
 
 finalization
 
-gLibraries.Free;
+gConnectionDefs.Free;
 gAdapters.Free;
 
 end.

@@ -66,10 +66,10 @@ type
     property Used: Boolean read fUsed write fUsed;
   end;
 
-  // Durable store. The named FireDAC ConnectionDef must already be registered
-  // (FDManager.AddConnectionDef) before the store is used. A connection is
-  // acquired from the pool per call, so it works even in OnBeforeRouting,
-  // before the ActiveRecord middleware/filter runs.
+  // Durable store. The named connection definition must already be registered
+  // (FDManager.AddConnectionDef, or AddUniDACConnectionDef for UniDAC) before the
+  // store is used. A connection is acquired from the pool per call, so it
+  // works even in OnBeforeRouting, before the ActiveRecord middleware/filter runs.
   TMVCActiveRecordRefreshTokenStore = class(TInterfacedObject, IMVCRefreshTokenStore)
   private
     fConnectionDefName: string;
@@ -143,13 +143,13 @@ begin
   lHash := MVCRefreshTokenHash(AOldRefreshToken);
   ActiveRecordConnectionsRegistry.AddDefaultConnection(fConnectionDefName);
   try
-    TMVCActiveRecord.CurrentConnection.StartTransaction;
+    ActiveRecordConnectionsRegistry.GetCurrentConnection.StartTransaction;
     try
       lOld := TMVCActiveRecord.GetFirstByWhere<TMVCRefreshTokenRecord>(
         'token_hash = ?', [lHash], False);
       if lOld = nil then
       begin
-        TMVCActiveRecord.CurrentConnection.Commit;
+        ActiveRecordConnectionsRegistry.GetCurrentConnection.Commit;
         Exit; // rtsNotFound
       end;
       try
@@ -188,9 +188,9 @@ begin
       finally
         lOld.Free;
       end;
-      TMVCActiveRecord.CurrentConnection.Commit;
+      ActiveRecordConnectionsRegistry.GetCurrentConnection.Commit;
     except
-      TMVCActiveRecord.CurrentConnection.Rollback;
+      ActiveRecordConnectionsRegistry.GetCurrentConnection.Rollback;
       raise;
     end;
   finally

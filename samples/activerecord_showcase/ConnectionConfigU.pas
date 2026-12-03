@@ -1,8 +1,8 @@
 unit ConnectionConfigU;
 
-// The database connections of the ActiveRecord samples: FireDAC connection definitions only.
-// The library that opens them is chosen by the .dpr: FireDAC by default, UniDAC when it calls
-// ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac') (activerecord_showcase_unidac.dpr).
+// The database connections of the ActiveRecord samples: FireDAC connection definitions named
+// CON_DEF_NAME. activerecord_showcase_unidac.dpr defines CON_DEF_NAME for UniDAC instead
+// (ConnectionConfigUniDACU), and the same AddDefaultConnection(CON_DEF_NAME) opens a TUniConnection.
 
 interface
 
@@ -11,6 +11,39 @@ type
 
 const
   CON_DEF_NAME = 'MyConnX';
+  {
+    docker run --name mariadb --detach --env MARIADB_USER=root --env MARIADB_PASSWORD=root --env MARIADB_ROOT_PASSWORD=root -p 3306:3306 mariadb:latest
+    docker run --name mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -d mysql:oraclelinux9 --default-authentication-plugin=mysql_native_password
+  }
+  MYSQL_SERVER = 'localhost';
+  MYSQL_DATABASE = 'activerecorddb';
+  MYSQL_USER = 'root';
+  MYSQL_PASSWORD = 'root';
+  {
+    docker run -e "ACCEPT_EULA=Y" -e "SA_PASSWORD=!SA_password!" -p 1433:1433 -d mcr.microsoft.com/mssql/server:2019-latest
+  }
+  MSSQL_SERVER = 'localhost';
+  MSSQL_DATABASE = 'activerecorddb';
+  MSSQL_USER = 'sa';
+  MSSQL_PASSWORD = '8v0lant3';
+  PG_SERVER = 'localhost';
+  PG_DATABASE = 'activerecorddb';
+  PG_USER = 'postgres';
+  PG_PASSWORD = 'postgres';
+  FB_SERVER = 'localhost';
+  FB_USER = 'sysdba';
+  FB_PASSWORD = 'masterkey';
+
+type
+  TDefineConnection = procedure(const aEngine: TRDBMSEngine);
+
+var
+  /// <summary>Set by a unit that defines CON_DEF_NAME with another library; nil: FireDAC.</summary>
+  gDefineConnection: TDefineConnection = nil;
+
+function FirebirdDatabase: string;
+function InterbaseDatabase: string;
+function SQLiteDatabase: string;
 
 /// <summary>Registers the default ActiveRecord connection of the main thread.</summary>
 procedure SetupConnection(const aEngine: TRDBMSEngine);
@@ -39,30 +72,6 @@ uses
   FireDAC.Moni.FlatFile,
   FireDAC.Stan.Intf,
   MVCFramework.ActiveRecord;
-
-const
-  {
-    docker run --name mariadb --detach --env MARIADB_USER=root --env MARIADB_PASSWORD=root --env MARIADB_ROOT_PASSWORD=root -p 3306:3306 mariadb:latest
-    docker run --name mysql -p 3306:3306 -e MYSQL_ROOT_PASSWORD=root -d mysql:oraclelinux9 --default-authentication-plugin=mysql_native_password
-  }
-  MYSQL_SERVER = 'localhost';
-  MYSQL_DATABASE = 'activerecorddb';
-  MYSQL_USER = 'root';
-  MYSQL_PASSWORD = 'root';
-  {
-    docker run -e "ACCEPT_EULA=Y" -e "SA_PASSWORD=!SA_password!" -p 1433:1433 -d mcr.microsoft.com/mssql/server:2019-latest
-  }
-  MSSQL_SERVER = 'localhost';
-  MSSQL_DATABASE = 'activerecorddb';
-  MSSQL_USER = 'sa';
-  MSSQL_PASSWORD = '8v0lant3';
-  PG_SERVER = 'localhost';
-  PG_DATABASE = 'activerecorddb';
-  PG_USER = 'postgres';
-  PG_PASSWORD = 'postgres';
-  FB_SERVER = 'localhost';
-  FB_USER = 'sysdba';
-  FB_PASSWORD = 'masterkey';
 
 function FirebirdDatabase: string;
 begin
@@ -269,23 +278,28 @@ end;
 
 procedure SetupConnection(const aEngine: TRDBMSEngine);
 begin
-  case aEngine of
-    TRDBMSEngine.PostgreSQL:
-      CreatePostgresqlPrivateConnDef(True);
-    TRDBMSEngine.Firebird:
-      CreateFirebirdPrivateConnDef(True);
-    TRDBMSEngine.Interbase:
-      CreateInterbasePrivateConnDef(True);
-    TRDBMSEngine.MySQL, TRDBMSEngine.MariaDB:
-      CreateMySQLPrivateConnDef(True);
-    TRDBMSEngine.SQLite:
-      CreateSqlitePrivateConnDef(True);
-    TRDBMSEngine.MSSQLServer:
-      CreateMSSQLServerPrivateConnDef(True);
-    TRDBMSEngine.Oracle:
-      CreateOraclePrivateConnDef(True);
+  if Assigned(gDefineConnection) then
+    gDefineConnection(aEngine)
   else
-    raise Exception.Create('Unknown RDBMS');
+  begin
+    case aEngine of
+      TRDBMSEngine.PostgreSQL:
+        CreatePostgresqlPrivateConnDef(True);
+      TRDBMSEngine.Firebird:
+        CreateFirebirdPrivateConnDef(True);
+      TRDBMSEngine.Interbase:
+        CreateInterbasePrivateConnDef(True);
+      TRDBMSEngine.MySQL, TRDBMSEngine.MariaDB:
+        CreateMySQLPrivateConnDef(True);
+      TRDBMSEngine.SQLite:
+        CreateSqlitePrivateConnDef(True);
+      TRDBMSEngine.MSSQLServer:
+        CreateMSSQLServerPrivateConnDef(True);
+      TRDBMSEngine.Oracle:
+        CreateOraclePrivateConnDef(True);
+    else
+      raise Exception.Create('Unknown RDBMS');
+    end;
   end;
   AddDefaultConnectionForThisThread;
 end;

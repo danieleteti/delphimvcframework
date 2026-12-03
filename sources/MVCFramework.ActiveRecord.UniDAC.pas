@@ -22,31 +22,39 @@
 //
 // ***************************************************************************
 //
-// TMVCActiveRecord on a Devart UniDAC connection (package dmvcframeworkUniDAC).
+/// TMVCActiveRecord on a Devart UniDAC connection (package dmvcframeworkUniDAC).
 //
-// Switching from FireDAC: add this unit and the UniDAC provider units of your databases
-// (PostgreSQLUniProvider, ...) to the uses clause, then at startup
+// A TUniConnection goes wherever a TCustomConnection is accepted: TMyEntity.Create(lConn),
+// AddDefaultConnection(lConn, True), Select(..., lConn), TMVCRepositoryWithConnection<T>.Create(lConn),
+// or AddDefaultUniDACConnection(lConn).
 //
-//   ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac');
+// Named connection definitions, in UniDAC's own format: AddUniDACConnectionDef(name, connectstring,
+// specificoptions), or from the .env with AddUniDACConnectionDefsFromDotEnv:
 //
-// and AddConnection(name, defname), AddDefaultConnection(defname) and ActiveRecordHTTPFilter build
-// TUniConnection objects from the same FireDAC connection definitions (FDConnectionDefs.ini).
-// A TUniConnection also goes wherever a TCustomConnection is accepted: TMyEntity.Create(lConn),
-// AddDefaultConnection(lConn, True), Select(..., lConn), TMVCRepositoryWithConnection<T>.Create(lConn).
+//   unidac.MainDB.ConnectString=Provider Name=PostgreSQL;Server=localhost;Database=mydb;User ID=app;Password=${db_password};Pooling=True
+//   unidac.MainDB.SpecificOptions.UseUnicode=True
 //
-// ActiveRecord binds parameters into TFDParams on every library; the command copies
-// them onto TUniQuery.Params by name before executing, and output parameters back.
-// Fetching: always FetchAll and never UniDirectional, because a unidirectional cursor
-// opens extra sessions on SQL Server (without MARS) and a hidden connection on
-// PostgreSQL outside a transaction: the streaming overloads fetch all on UniDAC.
+// AddConnection(name, 'MainDB'), AddDefaultConnection('MainDB') and ActiveRecordHTTPFilter('MainDB') then
+// build TUniConnection objects from it. ActiveRecord sets nothing else on the connection: what the
+// definition does not name keeps UniDAC's default.
+//
+// Parameters: ActiveRecord binds into IMVCARParam holders, one per distinct name; the command
+// copies them onto TUniQuery.Params by name before executing, and output parameters back.
+// Each command is a read-only TUniQuery without ExtendedFieldsInfo (ActiveRecord does not read it).
+// Fetching: a command ActiveRecord asks for as unidirectional (the loads that fill entities,
+// SelectUnidirectionalDataSet) is a UniDirectional TUniQuery, which keeps only the current row, on
+// InterBase/Firebird, SQLite and PostgreSQL (with CursorWithHold, else the cursor runs on another
+// session outside a transaction). On MySQL a UniDirectional cursor runs on another session, also in a
+// transaction (it does not see its rows); SQL Server and Oracle are not verified: those fetch all at
+// Open, as every other command does.
 
 unit MVCFramework.ActiveRecord.UniDAC;
 
 interface
 
 uses
-  System.Classes,
   Uni,
+  MVCFramework.DotEnv,
   MVCFramework.ActiveRecord.Connection;
 
 function MVCUniDACConnection(const aConnection: TUniConnection): IMVCActiveRecordConnection;
@@ -54,43 +62,113 @@ procedure AddUniDACConnection(const aName: string; const aConnection: TUniConnec
   const aOwnership: TMVCARConnectionOwnership = aoBorrowed);
 procedure AddDefaultUniDACConnection(const aConnection: TUniConnection;
   const aOwnership: TMVCARConnectionOwnership = aoBorrowed);
-/// <summary>A new TUniConnection, owned by the caller and not connected, from the parameters of a FireDAC
-/// connection definition (DriverID, Server, Port, Database, User_Name, Password, CharacterSet, Pooled,
-/// ODBCAdvanced), with the provider options ActiveRecord needs. Raises EMVCActiveRecord on a DriverID that
-/// has no UniDAC provider.</summary>
-function UniDACConnectionFromFireDACDef(const aDefParams: TStrings): TUniConnection;
+
+/// <summary>Defines the connection aName: each connection built from it is a new TUniConnection with
+/// ConnectString := aConnectString, then every line of aSpecificOptions ('Option=Value' or
+/// 'Provider.Option=Value') set in SpecificOptions. Nothing else is set. Raises when aName is already
+/// defined or aConnectString is not valid for UniDAC. Call it at startup.</summary>
+procedure AddUniDACConnectionDef(const aName, aConnectString: string; const aSpecificOptions: TArray<string> = nil);
+/// <summary>AddUniDACConnectionDef for each unidac.&lt;name&gt;.ConnectString key of aDotEnv (nil: dotEnv), with the
+/// unidac.&lt;name&gt;.SpecificOptions.&lt;option&gt; keys as its specific options. The connection name is the part
+/// between the first two dots. Raises on any other unidac.* key and on a name without ConnectString.</summary>
+procedure AddUniDACConnectionDefsFromDotEnv(const aDotEnv: IMVCDotEnv = nil);
 
 implementation
 
 uses
   System.SysUtils,
   System.StrUtils,
+  System.Classes,
   System.Variants,
+  System.Generics.Collections,
+  System.Generics.Defaults,
   Data.DB,
+  Data.SqlTimSt,
   DBAccess,
-  FireDAC.Stan.Param,
-  FireDAC.Comp.Client,
+  VirtualTable,
+  MVCFramework.Commons,
   MVCFramework.Logger,
   MVCFramework.ActiveRecord;
 
+const
+  UNIDAC_LIBRARY = 'unidac';
+  DOTENV_PREFIX = 'unidac.';
+  DOTENV_CONNECT_STRING = 'ConnectString';
+  DOTENV_SPECIFIC_OPTIONS = 'SpecificOptions.';
+
+// shortcut: unsynchronized, two threads can both log the warning once; harmless
+var
+  gWarnedEnableMemos: Boolean = False;
+  gWarnedUseUnicode: Boolean = False;
+
 type
+  /// <summary>The value ActiveRecord binds to a parameter name, copied onto every UniDAC parameter with
+  /// that name when the command runs.</summary>
+  TMVCUniDACParam = class(TInterfacedObject, IMVCARParam)
+  private
+    fName: string;
+    fDataType: TFieldType;
+    fDataTypeName: string;
+    fParamType: TParamType;
+    fValue: Variant;
+    fBlob: TBytes;
+    fHasBlob: Boolean;
+    procedure Put(const aDataType: TFieldType; const aValue: Variant);
+  public
+    constructor Create(const aName: string);
+    procedure ApplyTo(const aParam: TDAParam);
+    function GetName: string;
+    function GetDataType: TFieldType;
+    procedure SetDataType(const aValue: TFieldType);
+    function GetDataTypeName: string;
+    procedure SetDataTypeName(const aValue: string);
+    function GetParamType: TParamType;
+    procedure SetParamType(const aValue: TParamType);
+    function GetIsNull: Boolean;
+    function GetValue: Variant;
+    procedure SetValue(const aValue: Variant);
+    function GetAsString: string;
+    procedure SetAsString(const aValue: string);
+    procedure SetAsWideString(const aValue: string);
+    procedure SetAsMemo(const aValue: AnsiString);
+    procedure SetAsWideMemo(const aValue: string);
+    procedure SetAsInteger(const aValue: Integer);
+    procedure SetAsLargeInt(const aValue: Int64);
+    procedure SetAsBoolean(const aValue: Boolean);
+    procedure SetAsFloat(const aValue: Double);
+    procedure SetAsCurrency(const aValue: Currency);
+    procedure SetAsDate(const aValue: TDateTime);
+    procedure SetAsTime(const aValue: TDateTime);
+    procedure SetAsDateTime(const aValue: TDateTime);
+    procedure SetAsSQLTimeStamp(const aValue: TSQLTimeStamp);
+    procedure SetAsGuid(const aValue: TGUID);
+    procedure LoadFromStream(const aStream: TStream; const aBlobType: TFieldType);
+    procedure Clear;
+    function NativeParam: TObject;
+  end;
+
   TMVCUniDACCommand = class(TInterfacedObject, IMVCActiveRecordCommand)
   private
     fQuery: TUniQuery;
     fOwnsQuery: Boolean;
-    fParams: TFDParams;
-    fReturned: TFDMemTable;
+    fParams: TArray<IMVCARParam>;
+    fReturned: TVirtualTable;
     fOwnsReturned: Boolean;
     fInterBase: Boolean;
+    function FindHolder(const aName: string): TMVCUniDACParam;
     procedure PrepareRun;
     procedure CopyParamsToQuery;
     procedure CopyOutputParamsBack;
     function HasReturningParams: Boolean;
     function OpenReturning: TDataSet;
   public
-    constructor Create(const aConnection: TUniConnection; const aSQL: string);
+    constructor Create(const aConnection: TUniConnection; const aSQL: string;
+      const aOptions: TMVCARCommandOptions);
     destructor Destroy; override;
-    function Params: TFDParams;
+    function ParamCount: Integer;
+    function Param(const aIndex: Integer): IMVCARParam;
+    function FindParam(const aName: string): IMVCARParam;
+    function NativeParams: TObject;
     procedure Execute;
     function Open: TDataSet;
     function DetachDataSet: TDataSet;
@@ -112,7 +190,6 @@ type
     procedure Rollback;
     function InTransaction: Boolean;
     function ConnectionObject: TCustomConnection;
-    function AsFireDAC: TFDConnection;
   end;
 
 function MVCUniDACConnection(const aConnection: TUniConnection): IMVCActiveRecordConnection;
@@ -132,99 +209,107 @@ begin
   ActiveRecordConnectionsRegistry.AddDefaultConnection(MVCUniDACConnection(aConnection), aOwnership);
 end;
 
-type
-  TFireDACDriverMap = record
-    DriverID: string;
-    ProviderName: string;
-    CharsetOption: string; // the SpecificOptions value CharacterSet goes to; '' = not used
-    DatabaseIsServer: Boolean; // Oracle: FireDAC's Database (EZConnect host:port/service) is UniDAC's Server
-    Options: string; // the SpecificOptions ActiveRecord needs
-  end;
-
-const
-  FIREDAC_TO_UNIDAC: array [0 .. 7] of TFireDACDriverMap = (
-    // UseUnicode: without it UniDAC converts the text to the ANSI code page and loses what is not in it
-    (DriverID: 'PG'; ProviderName: 'PostgreSQL'; CharsetOption: 'Charset'; DatabaseIsServer: False;
-      Options: 'UseUnicode=True'),
-    (DriverID: 'FB'; ProviderName: 'InterBase'; CharsetOption: 'Charset'; DatabaseIsServer: False;
-      Options: 'EnableMemos=True;UseUnicode=True'),
-    (DriverID: 'FBEmbedded'; ProviderName: 'InterBase'; CharsetOption: 'Charset'; DatabaseIsServer: False;
-      Options: 'EnableMemos=True;UseUnicode=True'),
-    (DriverID: 'IB'; ProviderName: 'InterBase'; CharsetOption: 'Charset'; DatabaseIsServer: False;
-      Options: 'EnableMemos=True;UseUnicode=True'),
-    (DriverID: 'MySQL'; ProviderName: 'MySQL'; CharsetOption: 'Charset'; DatabaseIsServer: False;
-      Options: 'UseUnicode=True'),
-    (DriverID: 'MSSQL'; ProviderName: 'SQL Server'; CharsetOption: ''; DatabaseIsServer: False;
-      Options: 'Provider=prDirect'),
-    (DriverID: 'Ora'; ProviderName: 'Oracle'; CharsetOption: ''; DatabaseIsServer: True;
-      Options: 'Direct=True;UseUnicode=True'),
-    // FireDAC waits 10 s for a locked file and creates a missing one; lmNormal lets more connections share it
-    (DriverID: 'SQLite'; ProviderName: 'SQLite'; CharsetOption: ''; DatabaseIsServer: False;
-      Options: 'Direct=True;UseUnicode=True;LockingMode=lmNormal;BusyTimeout=10000;ForceCreateDatabase=True'));
-
-function UniDACConnectionFromFireDACDef(const aDefParams: TStrings): TUniConnection;
+function NewUniDACConnection(const aConnectString: string; const aSpecificOptions: TArray<string>): TUniConnection;
 var
-  I, lIndex: Integer;
-  lMap: TFireDACDriverMap;
-  lList: TStringList;
+  I, lEq: Integer;
 begin
-  lIndex := -1;
-  for I := Low(FIREDAC_TO_UNIDAC) to High(FIREDAC_TO_UNIDAC) do
-    if SameText(aDefParams.Values['DriverID'], FIREDAC_TO_UNIDAC[I].DriverID) then
-      lIndex := I;
-  if lIndex < 0 then
-    raise EMVCActiveRecord.CreateFmt('UniDAC: the FireDAC DriverID "%s" has no UniDAC provider ' +
-      '(supported: PG, FB, FBEmbedded, IB, MySQL, MSSQL, Ora, SQLite)', [aDefParams.Values['DriverID']]);
-  lMap := FIREDAC_TO_UNIDAC[lIndex];
   Result := TUniConnection.Create(nil);
   try
-    Result.LoginPrompt := False; // a login dialog in a server would hang the request
-    Result.ProviderName := lMap.ProviderName;
-    if lMap.DatabaseIsServer then
-      Result.Server := aDefParams.Values['Database']
-    else
+    Result.ConnectString := aConnectString; // raises EConnectionStringError on an unknown parameter name
+    if Result.ProviderName.IsEmpty then // e.g. a ${variable} missing from the .env
+      raise EMVCActiveRecord.Create('UniDAC connect string without "Provider Name"');
+    for I := 0 to High(aSpecificOptions) do
     begin
-      Result.Server := aDefParams.Values['Server'];
-      Result.Database := aDefParams.Values['Database'];
+      lEq := Pos('=', aSpecificOptions[I]);
+      if lEq < 2 then
+        raise EMVCActiveRecord.CreateFmt('UniDAC specific option "%s": expected Option=Value',
+          [aSpecificOptions[I]]);
+      // Values, not Add: the connect string has already listed every option with its default, and an
+      // added line would follow that one and be ignored
+      Result.SpecificOptions.Values[Copy(aSpecificOptions[I], 1, lEq - 1)] :=
+        Copy(aSpecificOptions[I], lEq + 1, MaxInt);
     end;
-    if aDefParams.Values['Port'] <> '' then
-      Result.Port := StrToInt(aDefParams.Values['Port']);
-    Result.Username := aDefParams.Values['User_Name'];
-    Result.Password := aDefParams.Values['Password'];
-    if (lMap.CharsetOption <> '') and (aDefParams.Values['CharacterSet'] <> '') then
-      Result.SpecificOptions.Values[lMap.CharsetOption] := aDefParams.Values['CharacterSet'];
-    lList := TStringList.Create;
-    try
-      lList.Delimiter := ';';
-      lList.StrictDelimiter := True;
-      lList.DelimitedText := lMap.Options;
-      for I := 0 to lList.Count - 1 do
-        Result.SpecificOptions.Values[lList.Names[I]] := lList.ValueFromIndex[I];
-      // SQL Server: ODBCAdvanced=TrustServerCertificate=yes, a self-signed certificate
-      lList.DelimitedText := aDefParams.Values['ODBCAdvanced'];
-      if SameText(lList.Values['TrustServerCertificate'], 'yes') or
-        SameText(lList.Values['TrustServerCertificate'], 'true') then
-        Result.SpecificOptions.Values['TrustServerCertificate'] := 'True';
-    finally
-      lList.Free;
-    end;
-    Result.Pooling := SameText(aDefParams.Values['Pooled'], 'True');
   except
     Result.Free;
     raise;
   end;
 end;
 
-function NewUniDACConnection(const aConnectionDefName: string): TCustomConnection;
+procedure AddUniDACConnectionDef(const aName, aConnectString: string; const aSpecificOptions: TArray<string>);
 var
-  lParams: TStringList;
+  lConnectString: string;
+  lOptions: TArray<string>;
 begin
-  lParams := TStringList.Create;
+  lConnectString := aConnectString;
+  lOptions := Copy(aSpecificOptions);
+  NewUniDACConnection(lConnectString, lOptions).Free; // a wrong connect string fails here, not at the first request
+  RegisterARConnectionDef(aName, UNIDAC_LIBRARY,
+    function: TCustomConnection
+    begin
+      Result := NewUniDACConnection(lConnectString, lOptions);
+    end);
+end;
+
+procedure AddUniDACConnectionDefsFromDotEnv(const aDotEnv: IMVCDotEnv);
+var
+  lDotEnv: IMVCDotEnv;
+  lConnectStrings: TDictionary<string, string>;
+  lOptions: TObjectDictionary<string, TList<string>>;
+  lEntry, lKey, lRest, lName, lProperty: string;
+  lPos: Integer;
+  lNames: TArray<string>;
+  lNameOptions: TList<string>;
+begin
+  lDotEnv := aDotEnv;
+  if lDotEnv = nil then
+    lDotEnv := dotEnv;
+  lConnectStrings := TDictionary<string, string>.Create(TIStringComparer.Ordinal);
+  lOptions := TObjectDictionary<string, TList<string>>.Create([doOwnsValues], TIStringComparer.Ordinal);
   try
-    FDManager.GetConnectionDefParams(aConnectionDefName, lParams); // raises when the definition is missing
-    Result := UniDACConnectionFromFireDACDef(lParams);
+    for lEntry in lDotEnv.ToArray do
+    begin
+      lKey := lEntry.Substring(0, lEntry.IndexOf('='));
+      if not lKey.StartsWith(DOTENV_PREFIX, True) then
+        Continue;
+      lRest := lKey.Substring(Length(DOTENV_PREFIX));
+      lPos := lRest.IndexOf('.');
+      if lPos <= 0 then
+        raise EMVCActiveRecord.CreateFmt('.env key "%s": expected %s<name>.%s or %s<name>.%s<option>',
+          [lKey, DOTENV_PREFIX, DOTENV_CONNECT_STRING, DOTENV_PREFIX, DOTENV_SPECIFIC_OPTIONS]);
+      lName := lRest.Substring(0, lPos);
+      lProperty := lRest.Substring(lPos + 1);
+      if SameText(lProperty, DOTENV_CONNECT_STRING) then
+        lConnectStrings.AddOrSetValue(lName, lDotEnv.Env(lKey))
+      else if lProperty.StartsWith(DOTENV_SPECIFIC_OPTIONS, True) and
+        (Length(lProperty) > Length(DOTENV_SPECIFIC_OPTIONS)) then
+      begin
+        if not lOptions.TryGetValue(lName, lNameOptions) then
+        begin
+          lNameOptions := TList<string>.Create;
+          lOptions.Add(lName, lNameOptions);
+        end;
+        lNameOptions.Add(lProperty.Substring(Length(DOTENV_SPECIFIC_OPTIONS)) + '=' + lDotEnv.Env(lKey));
+      end
+      else
+        raise EMVCActiveRecord.CreateFmt('.env key "%s": expected %s<name>.%s or %s<name>.%s<option>',
+          [lKey, DOTENV_PREFIX, DOTENV_CONNECT_STRING, DOTENV_PREFIX, DOTENV_SPECIFIC_OPTIONS]);
+    end;
+    for lName in lOptions.Keys do
+      if not lConnectStrings.ContainsKey(lName) then
+        raise EMVCActiveRecord.CreateFmt('.env: %s%s has specific options but no %s',
+          [DOTENV_PREFIX, lName, DOTENV_CONNECT_STRING]);
+    lNames := lConnectStrings.Keys.ToArray;
+    TArray.Sort<string>(lNames);
+    for lName in lNames do
+    begin
+      if lOptions.TryGetValue(lName, lNameOptions) then
+        AddUniDACConnectionDef(lName, lConnectStrings[lName], lNameOptions.ToArray)
+      else
+        AddUniDACConnectionDef(lName, lConnectStrings[lName]);
+    end;
   finally
-    lParams.Free;
+    lOptions.Free;
+    lConnectStrings.Free;
   end;
 end;
 
@@ -314,9 +399,205 @@ begin
   end;
 end;
 
+{ TMVCUniDACParam }
+
+constructor TMVCUniDACParam.Create(const aName: string);
+begin
+  inherited Create;
+  fName := aName;
+  fValue := Null;
+end;
+
+procedure TMVCUniDACParam.Put(const aDataType: TFieldType; const aValue: Variant);
+begin
+  fDataType := aDataType;
+  fValue := aValue;
+  fHasBlob := False;
+end;
+
+procedure TMVCUniDACParam.ApplyTo(const aParam: TDAParam);
+begin
+  if fParamType <> ptUnknown then
+    aParam.ParamType := fParamType;
+  if fParamType = ptOutput then
+  begin
+    aParam.DataType := fDataType;
+    Exit;
+  end;
+  if (fDataType = ftUnknown) and GetIsNull then
+    raise EMVCActiveRecord.CreateFmt('UniDAC: parameter "%s" was never bound', [fName]);
+  if fDataType = ftGuid then
+    aParam.DataType := ftString // UniDAC providers bind a TGUID as its text, like FireDAC on a char column
+  else if fDataType = ftDateTime then
+    aParam.DataType := ftTimeStamp // ftDateTime drops the milliseconds on some UniDAC providers
+  else
+    aParam.DataType := fDataType;
+  // no Size: UniDAC sizes the parameter from its value (a large Size makes Oracle bind it as LONG, ORA-24816)
+  if GetIsNull then
+    aParam.Value := Null
+  else if fHasBlob then
+    aParam.AsBlob := fBlob
+  else if fDataType = ftGuid then
+    aParam.AsString := VarToStr(fValue)
+  else
+    aParam.Value := fValue;
+end;
+
+function TMVCUniDACParam.GetName: string;
+begin
+  Result := fName;
+end;
+
+function TMVCUniDACParam.GetDataType: TFieldType;
+begin
+  Result := fDataType;
+end;
+
+procedure TMVCUniDACParam.SetDataType(const aValue: TFieldType);
+begin
+  fDataType := aValue;
+end;
+
+function TMVCUniDACParam.GetDataTypeName: string;
+begin
+  Result := fDataTypeName;
+end;
+
+procedure TMVCUniDACParam.SetDataTypeName(const aValue: string);
+begin
+  fDataTypeName := aValue;
+end;
+
+function TMVCUniDACParam.GetParamType: TParamType;
+begin
+  Result := fParamType;
+end;
+
+procedure TMVCUniDACParam.SetParamType(const aValue: TParamType);
+begin
+  fParamType := aValue;
+end;
+
+function TMVCUniDACParam.GetIsNull: Boolean;
+begin
+  Result := (not fHasBlob) and (VarIsNull(fValue) or VarIsEmpty(fValue));
+end;
+
+function TMVCUniDACParam.GetValue: Variant;
+begin
+  Result := fValue; // Null for a blob: ActiveRecord never reads a blob parameter back
+end;
+
+procedure TMVCUniDACParam.SetValue(const aValue: Variant);
+begin
+  // an untyped value takes the type of the variant, as a TParam does
+  if (fDataType = ftUnknown) and not (VarIsNull(aValue) or VarIsEmpty(aValue)) then
+    fDataType := VarTypeToDataType(VarType(aValue));
+  fValue := aValue;
+  fHasBlob := False;
+end;
+
+function TMVCUniDACParam.GetAsString: string;
+begin
+  Result := VarToStr(fValue);
+end;
+
+procedure TMVCUniDACParam.SetAsString(const aValue: string);
+begin
+  Put(ftString, aValue);
+end;
+
+procedure TMVCUniDACParam.SetAsWideString(const aValue: string);
+begin
+  Put(ftWideString, aValue);
+end;
+
+procedure TMVCUniDACParam.SetAsMemo(const aValue: AnsiString);
+begin
+  Put(ftMemo, string(aValue));
+end;
+
+procedure TMVCUniDACParam.SetAsWideMemo(const aValue: string);
+begin
+  Put(ftWideMemo, aValue);
+end;
+
+procedure TMVCUniDACParam.SetAsInteger(const aValue: Integer);
+begin
+  Put(ftInteger, aValue);
+end;
+
+procedure TMVCUniDACParam.SetAsLargeInt(const aValue: Int64);
+begin
+  Put(ftLargeint, aValue);
+end;
+
+procedure TMVCUniDACParam.SetAsBoolean(const aValue: Boolean);
+begin
+  Put(ftBoolean, aValue);
+end;
+
+procedure TMVCUniDACParam.SetAsFloat(const aValue: Double);
+begin
+  Put(ftFloat, aValue);
+end;
+
+procedure TMVCUniDACParam.SetAsCurrency(const aValue: Currency);
+begin
+  Put(ftCurrency, aValue);
+end;
+
+procedure TMVCUniDACParam.SetAsDate(const aValue: TDateTime);
+begin
+  Put(ftDate, VarFromDateTime(aValue));
+end;
+
+procedure TMVCUniDACParam.SetAsTime(const aValue: TDateTime);
+begin
+  Put(ftTime, VarFromDateTime(aValue));
+end;
+
+procedure TMVCUniDACParam.SetAsDateTime(const aValue: TDateTime);
+begin
+  Put(ftDateTime, VarFromDateTime(aValue));
+end;
+
+procedure TMVCUniDACParam.SetAsSQLTimeStamp(const aValue: TSQLTimeStamp);
+begin
+  Put(ftTimeStamp, VarSQLTimeStampCreate(aValue));
+end;
+
+procedure TMVCUniDACParam.SetAsGuid(const aValue: TGUID);
+begin
+  Put(ftGuid, GUIDToString(aValue));
+end;
+
+procedure TMVCUniDACParam.LoadFromStream(const aStream: TStream; const aBlobType: TFieldType);
+begin
+  SetLength(fBlob, aStream.Size - aStream.Position);
+  if Length(fBlob) > 0 then
+    aStream.ReadBuffer(fBlob[0], Length(fBlob));
+  fDataType := aBlobType;
+  fValue := Null;
+  fHasBlob := True;
+end;
+
+procedure TMVCUniDACParam.Clear;
+begin
+  fValue := Null;
+  fBlob := nil;
+  fHasBlob := False;
+end;
+
+function TMVCUniDACParam.NativeParam: TObject;
+begin
+  Result := nil; // the value goes onto every UniDAC parameter with this name
+end;
+
 { TMVCUniDACCommand }
 
-constructor TMVCUniDACCommand.Create(const aConnection: TUniConnection; const aSQL: string);
+constructor TMVCUniDACCommand.Create(const aConnection: TUniConnection; const aSQL: string;
+  const aOptions: TMVCARCommandOptions);
 var
   I: Integer;
 begin
@@ -326,17 +607,26 @@ begin
   fQuery.Connection := aConnection;
   fInterBase := SameText(aConnection.ProviderName, 'InterBase');
   fQuery.ReadOnly := True;
-  fQuery.UniDirectional := False;
-  fQuery.SpecificOptions.Values['FetchAll'] := 'True';
+  // ActiveRecord reads no NOT NULL / sequence / origin info: skip the extra catalog query per open that
+  // fetches it (default True on InterBase/Firebird and PostgreSQL)
+  if MatchText(aConnection.ProviderName, ['InterBase', 'PostgreSQL', 'SQLite']) then
+    fQuery.SpecificOptions.Values['ExtendedFieldsInfo'] := 'False';
+  // UniDirectional keeps only the current row (and implies FetchAll=False), where the cursor stays on the
+  // session of the connection (see the unit header); otherwise fetch all at Open
+  fQuery.UniDirectional := (coUnidirectional in aOptions) and
+    MatchText(aConnection.ProviderName, ['InterBase', 'PostgreSQL', 'SQLite']);
+  if fQuery.UniDirectional and SameText(aConnection.ProviderName, 'PostgreSQL') then
+    fQuery.SpecificOptions.Values['CursorWithHold'] := 'True';
+  if not fQuery.UniDirectional then
+    fQuery.SpecificOptions.Values['FetchAll'] := 'True';
   fQuery.SQL.Text := NamePositionalParams(aSQL);
-  // one scratch parameter per distinct name, in order of first appearance (FireDAC semantics)
-  fParams := TFDParams.Create;
+  // one holder per distinct name, in order of first appearance (FireDAC semantics)
   for I := 0 to fQuery.Params.Count - 1 do
   begin
     if fQuery.Params[I].ParamType = ptOutput then
       Continue; // created by UniDAC for a RETURNING clause
-    if fParams.FindParam(fQuery.Params[I].Name) = nil then
-      fParams.Add.Name := fQuery.Params[I].Name;
+    if FindHolder(fQuery.Params[I].Name) = nil then
+      fParams := fParams + [TMVCUniDACParam.Create(fQuery.Params[I].Name)];
   end;
 end;
 
@@ -344,70 +634,69 @@ destructor TMVCUniDACCommand.Destroy;
 begin
   if fOwnsReturned then
     fReturned.Free;
-  fParams.Free;
   if fOwnsQuery then
     fQuery.Free;
   inherited;
 end;
 
-function TMVCUniDACCommand.Params: TFDParams;
+function TMVCUniDACCommand.FindHolder(const aName: string): TMVCUniDACParam;
+var
+  I: Integer;
 begin
-  Result := fParams;
+  for I := 0 to High(fParams) do
+    if SameText(fParams[I].Name, aName) then
+      Exit(TMVCUniDACParam(fParams[I] as TObject));
+  Result := nil;
+end;
+
+function TMVCUniDACCommand.ParamCount: Integer;
+begin
+  Result := Length(fParams);
+end;
+
+function TMVCUniDACCommand.Param(const aIndex: Integer): IMVCARParam;
+begin
+  Result := fParams[aIndex];
+end;
+
+function TMVCUniDACCommand.FindParam(const aName: string): IMVCARParam;
+begin
+  Result := FindHolder(aName);
+end;
+
+function TMVCUniDACCommand.NativeParams: TObject;
+begin
+  Result := fQuery.Params;
 end;
 
 procedure TMVCUniDACCommand.CopyParamsToQuery;
 var
   I: Integer;
-  lUni: TDAParam;
-  lFD: TFDParam;
+  lHolder: TMVCUniDACParam;
 begin
   for I := 0 to fQuery.Params.Count - 1 do
   begin
-    lUni := fQuery.Params[I];
-    lFD := fParams.FindParam(lUni.Name);
-    if (lFD = nil) and (lUni.ParamType = ptOutput) then
+    lHolder := FindHolder(fQuery.Params[I].Name);
+    if (lHolder = nil) and (fQuery.Params[I].ParamType = ptOutput) then
       Continue; // a RETURNING parameter of UniDAC
-    if lFD = nil then
-      raise EMVCActiveRecord.CreateFmt('UniDAC: parameter "%s" has no value', [lUni.Name]);
-    if lFD.ParamType <> ptUnknown then
-      lUni.ParamType := lFD.ParamType;
-    if lFD.ParamType = ptOutput then
-    begin
-      lUni.DataType := lFD.DataType;
-      Continue;
-    end;
-    if (lFD.DataType = ftUnknown) and lFD.IsNull then
-      raise EMVCActiveRecord.CreateFmt('UniDAC: parameter "%s" was never bound', [lUni.Name]);
-    if lFD.DataType = ftGuid then
-      lUni.DataType := ftString // UniDAC providers bind a TGUID as its text, like FireDAC on a char column
-    else if lFD.DataType = ftDateTime then
-      lUni.DataType := ftTimeStamp // ftDateTime drops the milliseconds on some UniDAC providers
-    else
-      lUni.DataType := lFD.DataType;
-    // no Size: UniDAC sizes the parameter from its value (a large FireDAC Size makes Oracle bind it as LONG, ORA-24816)
-    if lFD.IsNull then
-      lUni.Value := Null
-    else if lFD.DataType in [ftBlob, ftGraphic, ftOraBlob, ftStream, ftVarBytes, ftBytes] then
-      lUni.AsBlob := BytesOf(lFD.AsBlob) // FireDAC holds blobs as RawByteString
-    else if lFD.DataType = ftGuid then
-      lUni.AsString := lFD.AsString
-    else
-      lUni.Value := lFD.Value;
+    if lHolder = nil then
+      raise EMVCActiveRecord.CreateFmt('UniDAC: parameter "%s" has no value', [fQuery.Params[I].Name]);
+    lHolder.ApplyTo(fQuery.Params[I]);
   end;
 end;
 
 procedure TMVCUniDACCommand.CopyOutputParamsBack;
 var
   I: Integer;
-  lFD: TFDParam;
+  lHolder: TMVCUniDACParam;
 begin
   for I := 0 to fQuery.Params.Count - 1 do
   begin
     if fQuery.Params[I].ParamType in [ptOutput, ptInputOutput] then
     begin
-      lFD := fParams.FindParam(fQuery.Params[I].Name);
-      if lFD <> nil then
-        lFD.Value := fQuery.Params[I].Value;
+      lHolder := FindHolder(fQuery.Params[I].Name);
+      if lHolder <> nil then
+        lHolder.fValue := fQuery.Params[I].Value;
     end;
   end;
 end;
@@ -434,7 +723,7 @@ var
 begin
   for I := 0 to fQuery.Params.Count - 1 do
   begin
-    if (fQuery.Params[I].ParamType = ptOutput) and (fParams.FindParam(fQuery.Params[I].Name) = nil) then
+    if (fQuery.Params[I].ParamType = ptOutput) and (FindHolder(fQuery.Params[I].Name) = nil) then
       Exit(True);
   end;
   Result := False;
@@ -448,11 +737,11 @@ begin
   // InterBase/Firebird: UniDAC returns RETURNING columns as RET_<column> output parameters, not as
   // a result set; ActiveRecord reads them from a dataset, so they become a one-row table
   fQuery.Execute;
-  fReturned := TFDMemTable.Create(nil);
+  fReturned := TVirtualTable.Create(nil);
   fOwnsReturned := True;
   for I := 0 to fQuery.Params.Count - 1 do
   begin
-    if (fQuery.Params[I].ParamType <> ptOutput) or (fParams.FindParam(fQuery.Params[I].Name) <> nil) then
+    if (fQuery.Params[I].ParamType <> ptOutput) or (FindHolder(fQuery.Params[I].Name) <> nil) then
       Continue;
     lName := fQuery.Params[I].Name;
     if lName.StartsWith('RET_', True) then
@@ -465,11 +754,11 @@ begin
         Size := 8000;
     end;
   end;
-  fReturned.CreateDataSet;
+  fReturned.Open;
   fReturned.Append;
   for I := 0 to fQuery.Params.Count - 1 do
   begin
-    if (fQuery.Params[I].ParamType <> ptOutput) or (fParams.FindParam(fQuery.Params[I].Name) <> nil) then
+    if (fQuery.Params[I].ParamType <> ptOutput) or (FindHolder(fQuery.Params[I].Name) <> nil) then
       Continue;
     lName := fQuery.Params[I].Name;
     if lName.StartsWith('RET_', True) then
@@ -505,15 +794,15 @@ function TMVCUniDACCommand.RowsAffected: Int64;
 begin
   Result := fQuery.RowsAffected;
   if (Result < 0) and fQuery.Active then
-    Result := fQuery.RecordCount; // after Open the dataset is fully fetched
+    Result := fQuery.RecordCount; // DML with RETURNING: bidirectional, fully fetched at Open
 end;
 
 procedure TMVCUniDACCommand.OpenWithValues(const aValues: array of Variant; const aTypes: array of TFieldType);
 var
   I: Integer;
 begin
-  if Length(aValues) > fParams.Count then
-    raise EMVCActiveRecord.CreateFmt('UniDAC: %d values for %d parameters', [Length(aValues), fParams.Count]);
+  if Length(aValues) > Length(fParams) then
+    raise EMVCActiveRecord.CreateFmt('UniDAC: %d values for %d parameters', [Length(aValues), Length(fParams)]);
   for I := 0 to Length(aValues) - 1 do
   begin
     if I < Length(aTypes) then
@@ -529,34 +818,35 @@ constructor TMVCUniDACConnection.Create(const aConnection: TUniConnection);
 begin
   inherited Create;
   fConnection := aConnection;
-  // the provider options ActiveRecord needs: without them text blobs are read as binary
-  // (InterBase/Firebird), the text outside the ANSI code page is lost, and on Oracle an INSERT
-  // with a CLOB column fails with ORA-24816
-  if SameText(aConnection.ProviderName, 'InterBase') and
+  // the configuration is the user's: only a warning where ActiveRecord cannot work without an option, once
+  // per process (a connection is wrapped on every request)
+  if (not gWarnedEnableMemos) and SameText(aConnection.ProviderName, 'InterBase') and
     not SameText(aConnection.SpecificOptions.Values['EnableMemos'], 'True') then
-    LogW('ActiveRecord on UniDAC/InterBase: set SpecificOptions.Values[''EnableMemos''] := ''True''');
-  if MatchText(aConnection.ProviderName, ['PostgreSQL', 'MySQL', 'InterBase', 'Oracle', 'SQLite']) and
+  begin
+    gWarnedEnableMemos := True;
+    LogW('ActiveRecord on UniDAC/InterBase: without SpecificOptions EnableMemos=True text blobs are read ' +
+      'as binary and do not load into string properties');
+  end;
+  if (not gWarnedUseUnicode) and SameText(aConnection.ProviderName, 'Oracle') and
     not SameText(aConnection.SpecificOptions.Values['UseUnicode'], 'True') then
-    LogW('ActiveRecord on UniDAC/' + aConnection.ProviderName +
-      ': set SpecificOptions.Values[''UseUnicode''] := ''True''');
+  begin
+    gWarnedUseUnicode := True;
+    LogW('ActiveRecord on UniDAC/Oracle: without UseUnicode=True an INSERT with a CLOB column fails with ORA-24816');
+  end;
 end;
 
 function TMVCUniDACConnection.CreateCommand(const aSQL: string;
   const aOptions: TMVCARCommandOptions): IMVCActiveRecordCommand;
 begin
-  // aOptions ignored on purpose: see the unit header
-  Result := TMVCUniDACCommand.Create(fConnection, aSQL);
+  // coDirectExecute is FireDAC's ResourceOptions.DirectExecute: nothing on TUniQuery changes for it
+  Result := TMVCUniDACCommand.Create(fConnection, aSQL, aOptions);
 end;
 
 function TMVCUniDACConnection.IsFirebird: Boolean;
 begin
-  // the InterBase provider serves both; only Firebird answers this
-  try
-    fConnection.ExecSQL('SELECT rdb$get_context(''SYSTEM'', ''ENGINE_VERSION'') FROM rdb$database', []);
-    Result := True;
-  except
-    Result := False;
-  end;
+  // the InterBase provider serves both; the version string the server sent at connect names Firebird
+  // ('WI-V3.0.14.33856 Firebird 3.0'): no query
+  Result := ContainsText(fConnection.ServerVersionFull, 'Firebird');
 end;
 
 function TMVCUniDACConnection.GetBackEnd: string;
@@ -620,19 +910,12 @@ begin
   Result := fConnection;
 end;
 
-function TMVCUniDACConnection.AsFireDAC: TFDConnection;
-begin
-  Result := nil;
-end;
-
 initialization
 
 RegisterARConnectionAdapter(TUniConnection, UniDACAdapter);
-RegisterARDataAccessLibrary('unidac', NewUniDACConnection);
 
 finalization
 
-UnregisterARDataAccessLibrary('unidac');
 UnregisterARConnectionAdapter(TUniConnection);
 
 end.

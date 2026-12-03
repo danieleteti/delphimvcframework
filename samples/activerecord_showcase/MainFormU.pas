@@ -1478,6 +1478,8 @@ end;
 
 procedure TMainForm.btnReadOnlyClick(Sender: TObject);
 begin
+  if TMVCActiveRecord.Count(TCustomer) = 0 then
+    LoadCustomers; // another demo may have emptied the table
   var lROCustomer := TMVCActiveRecord.GetFirstByWhere<TReadOnlyCustomer>('',[]);
   try
     lROCustomer.Code := '1234';

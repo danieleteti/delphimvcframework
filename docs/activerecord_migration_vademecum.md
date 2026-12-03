@@ -396,7 +396,7 @@ If you wrote a descendant of `TMVCSQLGenerator` (or of a shipped generator):
 
 ### 2.11 Other signatures that changed
 
-- `IMVCActiveRecordConnections` has eight new methods (rc11, UniDAC support). Using the registry does
+- `IMVCActiveRecordConnections` has seven new methods (rc11, UniDAC support). Using the registry does
   not change; a class of yours that implements the interface gets `E2291` until it adds them (**read**,
   from the language rule).
 - `TMVCActiveRecord.ExecNonQuery` (protected) has a third parameter `RefreshFields: Boolean = false`:
@@ -489,30 +489,37 @@ Code that uses FireDAC does not change: the internal refactor that makes room fo
 FireDAC signature and behaviour (full test matrix green, 6 host/platform combinations; A/B benchmark
 within 1% on insert, select and GetByPK, `unittests/perf/arbench`).
 
-Switching from FireDAC to UniDAC (package `dmvcframeworkUniDAC`) takes three steps:
+UniDAC is configured the UniDAC way, not through FireDAC definitions: a connect string and specific
+options, with the names of the UniDAC documentation. ActiveRecord sets nothing of its own, so a
+property you do not set keeps the UniDAC default. Switching from FireDAC to UniDAC (package
+`dmvcframeworkUniDAC`) takes three steps:
 
 1. add `MVCFramework.ActiveRecord.UniDAC` and the UniDAC provider units of your databases to the
    uses clause;
-2. call `ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac')` at startup;
-3. keep your FireDAC connection definitions: `AddConnection(name, defname)`,
-   `AddDefaultConnection(defname)` and `ActiveRecordHTTPFilter('mydb', 'FDConnectionDefs.ini')` build
-   a `TUniConnection` from the same definition.
+2. define each connection for UniDAC, with the name the code already uses, in the `.env` file
+   (`AddUniDACConnectionDefsFromDotEnv` at startup) or from code (`AddUniDACConnectionDef`);
+3. keep `AddConnection(name, defname)`, `AddDefaultConnection(defname)` and
+   `ActiveRecordHTTPFilter('mydb')`: a name defined for UniDAC builds a `TUniConnection`.
 
-```pascal
-uses MVCFramework.ActiveRecord, MVCFramework.ActiveRecord.UniDAC, PostgreSQLUniProvider;
-...
-ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac');
-lEngine.Use(ActiveRecordHTTPFilter('mydb', 'FDConnectionDefs.ini')); // unchanged
+```ini
+# .env
+unidac.mydb.ConnectString=Provider Name=PostgreSQL;Server=localhost;Database=mydb;User ID=app;Password=secret;Pooling=True
+unidac.mydb.SpecificOptions.UseUnicode=True
 ```
 
-The translation of a definition is one table: `DriverID` PG, FB, FBEmbedded, IB, MySQL, MSSQL, Ora
-and SQLite; `Server`, `Port`, `Database`, `User_Name`, `Password`, `CharacterSet`, `Pooled` and
-`ODBCAdvanced=TrustServerCertificate=yes`; Oracle's EZConnect in `Database` goes to `Server`. It also
-sets the provider options ActiveRecord needs (see below). Any other `DriverID` raises; other FireDAC
-parameters are not seen by UniDAC. A project that starts on UniDAC (no file format for connection
-definitions, only the connect string) registers a `TUniConnection` with
-`AddDefaultUniDACConnection(lUniConnection)`, or per request with
-`UniDACActiveRecordHTTPFilter('ProviderName=...;Server=...;Database=...')`.
+```pascal
+uses MVCFramework.ActiveRecord.UniDAC, PostgreSQLUniProvider;
+...
+AddUniDACConnectionDefsFromDotEnv;
+lEngine.Use(ActiveRecordHTTPFilter('mydb')); // unchanged
+```
+
+A FireDAC parameter has no automatic UniDAC equivalent: choose the UniDAC option yourself (pooling,
+login prompt, character set, Unicode, Direct mode). A `unidac.*` key that is neither
+`unidac.<name>.ConnectString` nor `unidac.<name>.SpecificOptions.<option>`, a connect string UniDAC
+rejects and a name defined twice raise at startup. When every name of an ActiveRecord filter is
+UniDAC's, the filter does not read `FDConnectionDefs.ini`. A `TUniConnection` you build yourself is
+registered with `AddDefaultUniDACConnection(lUniConnection)`.
 
 Code that passes a connection or runs raw SQL:
 
@@ -533,15 +540,25 @@ Code that passes a connection or runs raw SQL:
 
 What else is different on a UniDAC connection:
 
-- the dataset returned by `SelectDataSet` is a `TUniQuery`, fully fetched also for the
-  "unidirectional" overloads;
-- overrides of `MapTValueToParam` / `MapObjectToParams` keep working unchanged.
+- the dataset returned by `SelectDataSet` is a `TUniQuery`; the unidirectional overloads, and the
+  loads that fill entities, set `UniDirectional` (only the current row in memory) on
+  InterBase/Firebird, SQLite and PostgreSQL. On MySQL, SQL Server and Oracle they fetch all at open:
+  a UniDirectional cursor on MySQL runs on another session and does not see the rows of the current
+  transaction;
+- on Firebird/InterBase, do not start a transaction while a forward-only dataset is still open:
+  UniDAC raises "Can't perform operation on active transaction";
+- `MapTValueToParam` / `MapObjectToParams` bind FireDAC parameters: an entity that overrides them
+  works on FireDAC only, and raises `EMVCActiveRecord` on UniDAC.
 
-Required provider options: Firebird/InterBase `EnableMemos=True`, Oracle `UseUnicode=True`
-(`TUniConnection.SpecificOptions`; a warning is logged when they are missing). A connection built
-from a FireDAC definition has them, plus `UseUnicode` (InterBase, MySQL, SQLite, Oracle), Direct mode
-(Oracle, SQLite, SQL Server `prDirect`) and, on SQLite, `LockingMode=lmNormal` and
-`BusyTimeout=10000`.
+Options ActiveRecord needs: Firebird/InterBase `EnableMemos=True`, Oracle `UseUnicode=True` (a
+warning is logged when they are missing). Without `UseUnicode=True` UniDAC converts the text to the
+ANSI code page on every provider. SQLite with more connections to the file needs
+`LockingMode=lmNormal` and a `BusyTimeout`.
+
+Changed since rc11: `UseDataAccessLibrary`, `UniDACConnectionFromFireDACDef`,
+`UniDACActiveRecordHTTPFilter` (unit `MVCFramework.Filters.ActiveRecord.UniDAC`) and
+`IMVCActiveRecordConnection.AsFireDAC` are gone; use a UniDAC definition with
+`ActiveRecordHTTPFilter(name)`, and `AsFireDACConnection(lConn)`.
 
 Verified with the whole ActiveRecord suite running on UniDAC: Firebird, PostgreSQL, MariaDB,
 SQL Server and Oracle, plus SQLite (`python -m invoke tests-unidac`).

@@ -2,6 +2,9 @@ program activerecord_showcase;
 
 uses
   Vcl.Forms,
+  // SQLite linked in the executable: a sqlite3.dll found on the PATH can predate the generated
+  // columns of the foRefresh demo (SQLite 3.31)
+  FireDAC.Phys.SQLiteWrapper.Stat,
   MainFormU in 'MainFormU.pas' {MainForm},
   EntitiesU in 'EntitiesU.pas',
   ConnectionConfigU in 'ConnectionConfigU.pas',

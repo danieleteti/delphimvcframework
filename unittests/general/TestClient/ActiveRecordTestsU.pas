@@ -218,6 +218,8 @@ type
     { SelectUnidirectionalDataSet — signature tripwire }
     [Test]
     procedure TestSelectUnidirectionalDataSetSignature;
+    [Test]
+    procedure TestForwardOnlyReadsRunOnTheSameSession;
     // Composite (multi-column) primary key: full CRUD via LoadByPKs/GetByPKs and
     // the guards that steer single-value PK APIs to their *PKs counterparts.
     [Test]
@@ -501,7 +503,7 @@ implementation
 uses
   System.Classes, System.IOUtils, BOs, MVCFramework.ActiveRecord, MVCFramework.ActiveRecord.Connection,
   System.SysUtils, System.Rtti, System.Threading, System.Generics.Collections, Data.DB, System.Variants,
-  System.DateUtils, System.SyncObjs, System.RegularExpressions,
+  System.StrUtils, System.DateUtils, System.SyncObjs, System.RegularExpressions,
   FireDAC.Stan.Intf, ShellAPI, Winapi.Windows, MVCFramework.Logger,
   MVCFramework.Nullables, MVCFramework.Validation, MVCFramework.Repository,
   MVCFramework.RESTClient, MVCFramework.RESTClient.Intf, JsonDataObjects,
@@ -1622,6 +1624,16 @@ begin
     lCustomer.CompanyName := 'bit Time Professionals';
     lCustomer.City := 'Rome, IT';
     lCustomer.Note := 'note1';
+    if not UsesFireDAC then
+    begin
+      // MapObjectToParams binds FireDAC parameters: an entity that overrides it is FireDAC only
+      Assert.WillRaiseWithMessageRegex(
+        procedure
+        begin
+          lCustomer.Insert;
+        end, EMVCActiveRecord, 'MapObjectToParams');
+      Exit;
+    end;
     lCustomer.Insert;
     Assert.AreEqual
       ('OnValidation|OnBeforeInsert|OnBeforeInsertOrUpdate|OnBeforeExecuteSQL|MapObjectToParams|OnAfterInsert|OnAfterInsertOrUpdate',
@@ -2561,7 +2573,7 @@ begin
   if not UsesFireDAC then
     Assert.Pass('FireDAC only: compares the registry with the fixture''s TFDConnection');
   lConn := ActiveRecordConnectionsRegistry.GetCurrentConnection;
-  Assert.IsTrue(lConn.AsFireDAC = fConnection);
+  Assert.IsTrue(AsFireDACConnection(lConn) = fConnection);
   Assert.IsTrue(lConn.ConnectionObject = fConnection);
   Assert.IsTrue(ActiveRecordConnectionsRegistry.GetCurrent = fConnection, 'the FireDAC getter is unchanged');
   Assert.AreEqual(ActiveRecordConnectionsRegistry.GetCurrentBackend, lConn.GetBackEnd);
@@ -4652,6 +4664,54 @@ begin
   end;
 end;
 
+procedure TTestActiveRecordBase.TestForwardOnlyReadsRunOnTheSameSession;
+var
+  lConn: IMVCActiveRecordConnection;
+  lSessionSQL: string;
+  lID: Integer;
+  lCustomer: TCustomer;
+  lDS: TDataSet;
+begin
+  // a forward-only read that opened its own session (UniDAC on PostgreSQL outside a transaction, on MySQL
+  // always) would lose the session state and would not see the rows of the current transaction
+  lConn := ActiveRecordConnectionsRegistry.GetCurrentConnection;
+  if lConn.GetBackEnd = TMVCActiveRecordBackEnd.PostgreSQL then
+    lSessionSQL := 'SELECT pg_backend_pid()'
+  else if lConn.GetBackEnd = TMVCActiveRecordBackEnd.MySQL then
+    lSessionSQL := 'SELECT connection_id()'
+  else
+    lSessionSQL := '';
+  if lSessionSQL <> '' then
+  begin
+    lDS := TMVCActiveRecord.SelectUnidirectionalDataSet(lSessionSQL, []);
+    try
+      Assert.AreEqual(VarToStr(TMVCActiveRecord.GetScalar(lSessionSQL, [])), lDS.Fields[0].AsString,
+        'a forward-only read outside a transaction must run on the session of the connection');
+    finally
+      lDS.Free;
+    end;
+  end;
+
+  lConn.StartTransaction;
+  try
+    lID := CreateACustomer('UT-SameSession', 1);
+    lCustomer := TMVCActiveRecord.GetByPK<TCustomer>(lID, False);
+    try
+      Assert.IsNotNull(lCustomer, 'GetByPK in a transaction must see the row the transaction inserted');
+    finally
+      lCustomer.Free;
+    end;
+    lDS := TMVCActiveRecord.SelectUnidirectionalDataSet('SELECT id FROM customers WHERE id = ?', [lID], [ftInteger]);
+    try
+      Assert.IsFalse(lDS.Eof, 'SelectUnidirectionalDataSet in a transaction must see the row the transaction inserted');
+    finally
+      lDS.Free;
+    end;
+  finally
+    lConn.Rollback;
+  end;
+end;
+
 procedure TTestActiveRecordBase.TestSelectUnidirectionalDataSetSignature;
 
   procedure AssertBackwardScrollIsForbidden(const ADS: TDataSet; const AMsg: string);
@@ -4675,6 +4735,8 @@ procedure TTestActiveRecordBase.TestSelectUnidirectionalDataSetSignature;
 
 var
   lDS: TDataSet;
+  I: Integer;
+  lUniDirectional: Boolean;
 begin
   { Signature tripwire for SelectUnidirectionalDataSet. Exercises both
     overloads, checks IsUniDirectional, and proves the dataset is really
@@ -4685,16 +4747,52 @@ begin
   CreateACustomer('UT-Unidirectional-2', 2);
   CreateACustomer('UT-Unidirectional-3', 3);
 
+  // forward-only must also mean "not all in memory"
+  for I := 4 to 60 do
+    CreateACustomer('UT-Unidirectional-' + I.ToString, 1);
+
   if not UsesFireDAC then
   begin
-    // documented: on UniDAC the "unidirectional" overloads fetch the whole result (no extra sessions)
+{$IF Defined(TEST_UNIDAC)}
+    // a UniDirectional TUniQuery does not cache the rows it has passed, but it does not set
+    // TDataSet.IsUniDirectional on every provider (Prior does not raise on InterBase/MySQL), and its
+    // RecordCount is no measure of the cache: check the option. Only where the cursor stays on the
+    // session (TestForwardOnlyReadsRunOnTheSameSession): MySQL, SQL Server and Oracle fetch all
     lDS := TMVCActiveRecord.SelectUnidirectionalDataSet('SELECT id FROM customers ORDER BY id', []);
     try
-      Assert.AreEqual(3, lDS.RecordCount);
+      lUniDirectional := MatchText((lDS as TUniQuery).Connection.ProviderName, ['InterBase', 'PostgreSQL', 'SQLite']);
+      Assert.AreEqual(lUniDirectional, (lDS as TUniQuery).UniDirectional, 'Overload 1, UniDirectional');
+      I := 0;
+      while not lDS.Eof do
+      begin
+        Inc(I);
+        lDS.Next;
+      end;
+      Assert.AreEqual(60, I);
     finally
       lDS.Free;
     end;
+    lDS := TMVCActiveRecord.SelectUnidirectionalDataSet(
+      'SELECT id FROM customers WHERE rating >= ? ORDER BY id', [1], [ftInteger]);
+    try
+      Assert.AreEqual(lUniDirectional, (lDS as TUniQuery).UniDirectional, 'Overload 2, UniDirectional');
+    finally
+      lDS.Free;
+    end;
+{$ENDIF}
     Exit;
+  end;
+
+  // FireDAC keeps at most one rowset
+  lDS := TMVCActiveRecord.SelectUnidirectionalDataSet('SELECT id FROM customers ORDER BY id', []);
+  try
+    Assert.IsTrue((lDS as TFDQuery).FetchOptions.RowsetSize < 60, 'test needs more rows than one rowset');
+    while not lDS.Eof do
+      lDS.Next;
+    Assert.IsTrue((lDS as TFDQuery).Table.Rows.Count <= (lDS as TFDQuery).FetchOptions.RowsetSize,
+      'a unidirectional FireDAC dataset must not hold the whole result');
+  finally
+    lDS.Free;
   end;
 
   { Overload 1: SQL + Params }
@@ -6072,26 +6170,17 @@ end;
 
 {$IF Defined(TEST_UNIDAC)}
 
-// the connection a user gets from the same FireDAC definition; not pooled, the fixtures drop the database
-function NewUniDACConnection(const aConDefName: string): TUniConnection;
-var
-  lParams: TStringList;
-begin
-  lParams := TStringList.Create;
-  try
-    FDManager.GetConnectionDefParams(aConDefName, lParams);
-    Result := UniDACConnectionFromFireDACDef(lParams);
-    Result.Pooling := False;
-  finally
-    lParams.Free;
-  end;
-end;
+const
+  UNIDAC_FIXTURE_DEF = 'dmvc_unidac_fixture';
 
-procedure UseUniDACAsDefault(const aConnection: TUniConnection);
+// the database of the parent fixture as a UniDAC user configures it: native connect string and specific
+// options, every value said here (ActiveRecord sets none); not pooled, the fixtures drop the database
+procedure UseUniDACAsDefault(const aConnectString: string; const aSpecificOptions: TArray<string>);
 begin
   ActiveRecordConnectionsRegistry.RemoveDefaultConnection;
-  aConnection.Connect;
-  AddDefaultUniDACConnection(aConnection, aoOwned); // Teardown's RemoveDefaultConnection frees it
+  UnregisterARConnectionDef(UNIDAC_FIXTURE_DEF);
+  AddUniDACConnectionDef(UNIDAC_FIXTURE_DEF, aConnectString, aSpecificOptions);
+  ActiveRecordConnectionsRegistry.AddDefaultConnection(UNIDAC_FIXTURE_DEF); // owned: Teardown's RemoveDefaultConnection frees it
 end;
 
 procedure TTestActiveRecordUniDACFirebird.ExecTestSQL(const aSQL: string);
@@ -6105,13 +6194,12 @@ begin
 end;
 
 procedure TTestActiveRecordUniDACFirebird.UseARConnection;
-var
-  lConn: TUniConnection;
 begin
-  lConn := NewUniDACConnection(fConDefName);
-  lConn.SpecificOptions.Values['ClientLibrary'] :=
-    TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'firebird\fbclient.dll');
-  UseUniDACAsDefault(lConn);
+  // EnableMemos: BLOB SUB_TYPE TEXT as text; UseUnicode: no conversion to the ANSI code page
+  UseUniDACAsDefault('Provider Name=InterBase;Database=' + GDBFileName +
+    ';User ID=sysdba;Password=masterkey;Login Prompt=False',
+    ['Charset=UTF8', 'UseUnicode=True', 'EnableMemos=True',
+     'ClientLibrary=' + TPath.Combine(TPath.GetDirectoryName(ParamStr(0)), 'firebird\fbclient.dll')]);
 end;
 
 procedure TTestActiveRecordUniDACPostgreSQL.ExecTestSQL(const aSQL: string);
@@ -6125,13 +6213,11 @@ begin
 end;
 
 procedure TTestActiveRecordUniDACPostgreSQL.UseARConnection;
-var
-  lConn: TUniConnection;
 begin
-  lConn := NewUniDACConnection(fConDefName);
-  lConn.Server := '127.0.0.1';
-  lConn.Username := GetEnvironmentVariable('USERNAME'); // initdb's superuser is the OS user
-  UseUniDACAsDefault(lConn);
+  // initdb's superuser is the OS user
+  UseUniDACAsDefault('Provider Name=PostgreSQL;Server=127.0.0.1;Port=' + PG_PORT.ToString +
+    ';Database=activerecordtest;User ID=' + GetEnvironmentVariable('USERNAME') + ';Login Prompt=False',
+    ['UseUnicode=True']);
 end;
 
 procedure TTestActiveRecordUniDACMariaDB.ExecTestSQL(const aSQL: string);
@@ -6146,7 +6232,9 @@ end;
 
 procedure TTestActiveRecordUniDACMariaDB.UseARConnection;
 begin
-  UseUniDACAsDefault(NewUniDACConnection(fConDefName));
+  UseUniDACAsDefault('Provider Name=MySQL;Server=127.0.0.1;Port=' + MARIADB_PORT.ToString +
+    ';Database=activerecordtest;User ID=root;Login Prompt=False',
+    ['Charset=utf8mb4', 'UseUnicode=True']);
 end;
 {$IF Defined(TEST_MSSQL)}
 
@@ -6161,8 +6249,19 @@ begin
 end;
 
 procedure TTestActiveRecordUniDACMSSQL.UseARConnection;
+var
+  lConnectString: string;
+  lOptions: TArray<string>;
 begin
-  UseUniDACAsDefault(NewUniDACConnection(fConDefName));
+  lConnectString := 'Provider Name=SQL Server;Server=localhost;Port=' + MSSQL_PORT.ToString +
+    ';Database=guida;Login Prompt=False';
+  // the container serves a self-signed certificate
+  lOptions := ['Provider=prDirect', 'TrustServerCertificate=True'];
+  if GetEnvironmentVariable('DMVC_MSSQL_OSAUTHENT') = '1' then
+    lOptions := lOptions + ['Authentication=auWindows']
+  else
+    lConnectString := lConnectString + ';User ID=sa;Password=Masterkey!2026';
+  UseUniDACAsDefault(lConnectString, lOptions);
 end;
 {$ENDIF}
 {$IF Defined(TEST_ORACLE)}
@@ -6179,7 +6278,9 @@ end;
 
 procedure TTestActiveRecordUniDACOracle.UseARConnection;
 begin
-  UseUniDACAsDefault(NewUniDACConnection(fConDefName));
+  // Direct: no Oracle client; EZConnect in Server
+  UseUniDACAsDefault('Provider Name=Oracle;Server=localhost:' + ORACLE_PORT.ToString +
+    '/FREEPDB1;User ID=guida;Password=guida;Login Prompt=False', ['Direct=True', 'UseUnicode=True']);
 end;
 {$ENDIF}
 {$ENDIF}

@@ -23,6 +23,7 @@ CREATE TABLE customers2 (
 	city varchar(200),
 	rating INTEGER,	
 	NOTE BLOB SUB_TYPE 1,	
+	last_contact_timestamp timestamp,
 	CONSTRAINT customers2_pk PRIMARY KEY (id)
 );
 

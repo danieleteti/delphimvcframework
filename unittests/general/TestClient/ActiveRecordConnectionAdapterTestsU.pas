@@ -62,8 +62,8 @@ type
     function Connection: TFDConnection;
   end;
 
-  // The library-neutral API (adapter by class, TCustomConnection twins, ExecSQL, data access
-  // library) on FireDAC: the FireDAC overloads must behave as before, nil included.
+  // The library-neutral API (adapter by class, TCustomConnection twins, ExecSQL, connection
+  // definitions) on FireDAC: the FireDAC overloads must behave as before, nil included.
   [TestFixture]
   TTestARNeutralConnectionAPI = class
   private
@@ -91,7 +91,7 @@ type
     [Test]
     procedure TestCurrentARConnection;
     [Test]
-    procedure TestDataAccessLibrary;
+    procedure TestConnectionDefRegistry;
     [Test]
     procedure TestRepositoryWithConnection;
     [Test]
@@ -225,7 +225,6 @@ end;
 
 procedure TTestARNeutralConnectionAPI.Teardown;
 begin
-  ActiveRecordConnectionsRegistry.UseDataAccessLibrary('firedac');
   ActiveRecordConnectionsRegistry.RemoveDefaultConnection(False);
   fOther.Free;
   fConnection.Free;
@@ -236,7 +235,7 @@ var
   lConn: IMVCActiveRecordConnection;
 begin
   lConn := MVCActiveRecordConnection(fConnection);
-  Assert.IsTrue(lConn.AsFireDAC = fConnection);
+  Assert.IsTrue(AsFireDACConnection(lConn) = fConnection);
   Assert.IsTrue(lConn.ConnectionObject = fConnection);
   Assert.AreEqual(TMVCActiveRecordBackEnd.SQLite, lConn.GetBackEnd);
   Assert.AreEqual(TMVCActiveRecordBackEnd.SQLite, GetBackEndByConnection(fConnection));
@@ -250,7 +249,7 @@ var
 begin
   lDerived := TDerivedFDConnection.Create(nil);
   try
-    Assert.IsTrue(MVCActiveRecordConnection(lDerived).AsFireDAC = lDerived, 'a subclass gets the adapter of TFDConnection');
+    Assert.IsTrue(AsFireDACConnection(MVCActiveRecordConnection(lDerived)) = lDerived, 'a subclass gets the adapter of TFDConnection');
     lCalls := 0;
     RegisterARConnectionAdapter(TDerivedFDConnection,
       function(const aConnection: TCustomConnection): IMVCActiveRecordConnection
@@ -325,7 +324,7 @@ begin
   end;
   lEntity := TAdapterTestEntity.Create(nil);
   try
-    Assert.IsTrue(lEntity.GetARConnection.AsFireDAC = fConnection, 'nil: the current connection');
+    Assert.IsTrue(AsFireDACConnection(lEntity.GetARConnection) = fConnection, 'nil: the current connection');
     Assert.IsTrue(lEntity.GetConnection = fConnection);
   finally
     lEntity.Free;
@@ -348,7 +347,7 @@ begin
   end;
   lEntity := TAdapterTestEntity.Create(fOther);
   try
-    Assert.IsTrue(lEntity.GetARConnection.AsFireDAC = fOther);
+    Assert.IsTrue(AsFireDACConnection(lEntity.GetARConnection) = fOther);
     Assert.IsTrue(lEntity.LoadByPK(2), 'the row exists only on the explicit connection');
   finally
     lEntity.Free;
@@ -373,7 +372,7 @@ begin
   end;
   lEntity := TAdapterTestEntity.Create(lConn);
   try
-    Assert.IsTrue(lEntity.GetARConnection.AsFireDAC = fOther);
+    Assert.IsTrue(AsFireDACConnection(lEntity.GetARConnection) = fOther);
     Assert.IsTrue(lEntity.LoadByPK(2));
   finally
     lEntity.Free;
@@ -384,7 +383,7 @@ begin
   Assert.AreEqual(1, ListCount(TMVCActiveRecord.Where(TAdapterTestEntity, '', [], lConn)));
   lEntity := TAdapterTestEntity.Create(lConn);
   try
-    Assert.IsTrue(lEntity.GetARConnection.AsFireDAC = fConnection);
+    Assert.IsTrue(AsFireDACConnection(lEntity.GetARConnection) = fConnection);
   finally
     lEntity.Free;
   end;
@@ -419,16 +418,17 @@ end;
 
 procedure TTestARNeutralConnectionAPI.TestCurrentARConnection;
 begin
-  Assert.IsTrue(TMVCActiveRecord.CurrentARConnection.AsFireDAC = fConnection);
+  Assert.IsTrue(AsFireDACConnection(TMVCActiveRecord.CurrentARConnection) = fConnection);
   Assert.IsTrue(TMVCActiveRecord.CurrentARConnection.ConnectionObject = TMVCActiveRecord.CurrentConnection);
 end;
 
-procedure TTestARNeutralConnectionAPI.TestDataAccessLibrary;
+procedure TTestARNeutralConnectionAPI.TestConnectionDefRegistry;
 const
   DEF_NAME = 'dmvc_adapter_test_def';
 var
   lParams: TStringList;
   lConn: TCustomConnection;
+  lCalls: Integer;
 begin
   lParams := TStringList.Create;
   try
@@ -438,7 +438,8 @@ begin
     lParams.Free;
   end;
   try
-    ActiveRecordConnectionsRegistry.UseDataAccessLibrary('FireDAC'); // case-insensitive
+    // no definition of another library: the name is a FireDAC connection definition, as in 3.4
+    Assert.IsFalse(IsARConnectionDef(DEF_NAME));
     ActiveRecordConnectionsRegistry.AddConnection('fromdef', DEF_NAME);
     try
       Assert.AreEqual(DEF_NAME, ActiveRecordConnectionsRegistry.GetByName('fromdef').ConnectionDefName);
@@ -446,32 +447,47 @@ begin
       ActiveRecordConnectionsRegistry.RemoveConnection('fromdef');
       ActiveRecordConnectionsRegistry.SetDefault;
     end;
+    // a definition of another library wins over the FireDAC one with the same name
+    lCalls := 0;
+    RegisterARConnectionDef(UpperCase(DEF_NAME), 'test',
+      function: TCustomConnection
+      begin
+        Inc(lCalls);
+        Result := NewMemoryDB(3);
+      end);
+    try
+      Assert.IsTrue(IsARConnectionDef(DEF_NAME), 'names are case-insensitive');
+      lConn := ActiveRecordConnectionsRegistry.CreateConnection(DEF_NAME);
+      try
+        Assert.AreEqual(1, lCalls);
+        Assert.AreEqual(3, Integer(TFDConnection(lConn).ExecSQLScalar('select count(*) from t')), 'the factory built it');
+      finally
+        lConn.Free;
+      end;
+      Assert.Contains(RaisedMessage(
+        procedure
+        begin
+          RegisterARConnectionDef(DEF_NAME, 'other', nil);
+        end, EMVCActiveRecordAdapter), '(test)', 'names the library that holds it');
+    finally
+      UnregisterARConnectionDef(DEF_NAME);
+    end;
     lConn := ActiveRecordConnectionsRegistry.CreateConnection(DEF_NAME);
     try
-      Assert.IsTrue(lConn is TFDConnection);
-      Assert.AreEqual(DEF_NAME, TFDConnection(lConn).ConnectionDefName);
+      Assert.AreEqual(DEF_NAME, TFDConnection(lConn).ConnectionDefName, 'back to FireDAC');
     finally
       lConn.Free;
     end;
-    Assert.WillRaise(
+    RaisedMessage(
       procedure
       begin
-        ActiveRecordConnectionsRegistry.UseDataAccessLibrary('nosuchlibrary');
+        RegisterARConnectionDef(' ', 'test', nil);
       end, EMVCActiveRecordAdapter);
-{$IF not Defined(TEST_UNIDAC)}
-    Assert.Contains(RaisedMessage(
+    RaisedMessage(
       procedure
       begin
-        ActiveRecordConnectionsRegistry.UseDataAccessLibrary('unidac');
-      end, EMVCActiveRecordAdapter), 'MVCFramework.ActiveRecord.UniDAC');
-{$ENDIF}
-    // a rejected name leaves the library in use as it was
-    lConn := ActiveRecordConnectionsRegistry.CreateConnection(DEF_NAME);
-    try
-      Assert.IsTrue(lConn is TFDConnection);
-    finally
-      lConn.Free;
-    end;
+        CreateARConnectionFromDef('no_such_def');
+      end, EMVCActiveRecordAdapter);
   finally
     FDManager.DeleteConnectionDef(DEF_NAME);
   end;
@@ -617,7 +633,7 @@ var
   lConn: IMVCActiveRecordConnection;
 begin
   lConn := MVCFireDACConnection(fConnection);
-  Assert.IsTrue(lConn.AsFireDAC = fConnection);
+  Assert.IsTrue(AsFireDACConnection(lConn) = fConnection);
   Assert.IsTrue(lConn.ConnectionObject = fConnection);
   lConn := nil;
   Assert.IsTrue(fConnection.Connected, 'the adapter must not own nor close the connection');
@@ -628,12 +644,12 @@ var
   lCmd: IMVCActiveRecordCommand;
 begin
   lCmd := MVCFireDACConnection(fConnection).CreateCommand('INSERT INTO t (id, descr) VALUES (:id, :descr)', []);
-  lCmd.Params.ParamByName('id').AsInteger := 1;
-  lCmd.Params.ParamByName('descr').AsString := 'one';
+  lCmd.FindParam('id').AsInteger := 1;
+  lCmd.FindParam('descr').AsString := 'one';
   lCmd.Execute;
   Assert.AreEqual(Int64(1), lCmd.RowsAffected);
   lCmd := MVCFireDACConnection(fConnection).CreateCommand('UPDATE t SET descr = :descr', []);
-  lCmd.Params.ParamByName('descr').AsString := 'changed';
+  lCmd.FindParam('descr').AsString := 'changed';
   lCmd.Execute;
   Assert.AreEqual(Int64(1), lCmd.RowsAffected);
 end;
