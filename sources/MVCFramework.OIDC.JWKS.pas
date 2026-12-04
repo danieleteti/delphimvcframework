@@ -65,6 +65,13 @@ const
   /// to the JWKS and discovery endpoints.
   /// </summary>
   JWKS_DEFAULT_HTTP_TIMEOUT_MS = 10000;
+  /// <summary>
+  /// Minimum interval, in seconds, between two fetches of the JWKS started by
+  /// the requests (an expired cache, a kid not in the set): a stream of tokens
+  /// with made-up kids, or an endpoint that is down, does not turn every
+  /// request into an HTTP call to the identity provider.
+  /// </summary>
+  JWKS_MIN_REFETCH_INTERVAL_SECONDS = 10;
 
 type
   EMVCJWKSException = class(Exception);
@@ -106,6 +113,7 @@ type
     FKeys: TObjectDictionary<string, TJWKKey>;
     FCacheTTLSeconds: Integer;
     FLastFetchTime: TDateTime;
+    FLastAttemptTime: TDateTime;
     FLock: TObject;
     FConnectTimeout: Integer;
     FReadTimeout: Integer;
@@ -117,6 +125,9 @@ type
     function JWKECToPEM(const AJWK: TJsonObject): string;
     function JWKOKPToPEM(const AJWK: TJsonObject): string;
     function IsCacheExpired: Boolean;
+    function CanRefetch: Boolean;
+    procedure TryFetchKeys;
+    function FindKeyCopy(const AKid, AAlg: string; out AKeyCopy: TJWKKey): Boolean;
     function CreateSignerForKey(const AKey: TJWKKey): IJWTSigner;
     function InferAlgorithm(const AKey: TJWKKey; const ATokenAlg: string): string;
   public
@@ -145,7 +156,10 @@ type
     /// <summary>
     /// IJWKSProvider implementation. Returns a signer for the given JWT header,
     /// matching by kid (Key ID) and alg (algorithm). Returns nil if no match.
-    /// If the kid is not found in cache, forces a refetch (handles key rotation).
+    /// If the kid is not found in cache, refetches the keys (handles key
+    /// rotation), at most every JWKS_MIN_REFETCH_INTERVAL_SECONDS. When the
+    /// cache has expired and the endpoint cannot be reached, the cached keys
+    /// keep being used; it raises only when there are no keys at all.
     /// </summary>
     function GetSignerForToken(const AJWTHeaderJSON: string): IJWTSigner;
     /// <summary>
@@ -506,14 +520,26 @@ end;
 
 procedure TMVCJWKSClient.ParseJWKS(const AJWKSJSON: string);
 var
+  LValue: TJsonBaseObject;
   LJWKS: TJsonObject;
   LKeysArray: TJsonArray;
   I: Integer;
   LKey: TJWKKey;
 begin
-  LJWKS := TJsonObject.Parse(AJWKSJSON) as TJsonObject;
   try
-    if not LJWKS.Contains('keys') then
+    LValue := TJsonBaseObject.Parse(AJWKSJSON);
+  except
+    on E: Exception do
+      raise EMVCJWKSException.Create('JWKS response is not valid JSON: ' + E.Message);
+  end;
+  if not (LValue is TJsonObject) then
+  begin
+    LValue.Free;
+    raise EMVCJWKSException.Create('JWKS response is not a JSON object');
+  end;
+  LJWKS := TJsonObject(LValue);
+  try
+    if LJWKS.Types['keys'] <> jdtArray then
       raise EMVCJWKSException.Create('JWKS response does not contain "keys" array');
 
     LKeysArray := LJWKS.A['keys'];
@@ -523,6 +549,8 @@ begin
       FKeys.Clear;
       for I := 0 to LKeysArray.Count - 1 do
       begin
+        if LKeysArray.Types[I] <> jdtObject then
+          Continue;
         LKey := ParseJWK(LKeysArray.O[I]);
         if Assigned(LKey) then
         begin
@@ -574,6 +602,61 @@ function TMVCJWKSClient.IsCacheExpired: Boolean;
 begin
   Result := (FLastFetchTime = 0) or
     (SecondsBetween(Now, FLastFetchTime) >= FCacheTTLSeconds);
+end;
+
+// Called with FLock held.
+function TMVCJWKSClient.CanRefetch: Boolean;
+begin
+  Result := (FLastAttemptTime = 0) or
+    (SecondsBetween(Now, FLastAttemptTime) >= JWKS_MIN_REFETCH_INTERVAL_SECONDS);
+end;
+
+// Called with FLock held. A failed refresh keeps the keys already cached:
+// an identity provider that is briefly down must not refuse every valid token.
+procedure TMVCJWKSClient.TryFetchKeys;
+begin
+  FLastAttemptTime := Now;
+  try
+    FetchKeys;
+  except
+    on E: Exception do
+    begin
+      if FKeys.Count = 0 then
+        raise;
+      LogW('JWKS: Refresh from ' + FJWKSURI + ' failed, keeping the ' +
+        FKeys.Count.ToString + ' cached keys: ' + E.Message);
+    end;
+  end;
+end;
+
+// Called with FLock held. Returns a copy: the cached key is freed by the next
+// refresh, which another thread may run as soon as the lock is released.
+function TMVCJWKSClient.FindKeyCopy(const AKid, AAlg: string; out AKeyCopy: TJWKKey): Boolean;
+var
+  LKey: TJWKKey;
+  LPair: TPair<string, TJWKKey>;
+begin
+  AKeyCopy := nil;
+  LKey := nil;
+  if not AKid.IsEmpty then
+    FKeys.TryGetValue(AKid, LKey)
+  else
+    // No kid in token header - find first key matching algorithm
+    for LPair in FKeys do
+      if LPair.Value.Algorithm.IsEmpty or SameText(LPair.Value.Algorithm, AAlg) then
+      begin
+        LKey := LPair.Value;
+        Break;
+      end;
+  Result := LKey <> nil;
+  if Result then
+  begin
+    AKeyCopy := TJWKKey.Create;
+    AKeyCopy.FKeyId := LKey.KeyId;
+    AKeyCopy.FAlgorithm := LKey.Algorithm;
+    AKeyCopy.FKeyType := LKey.KeyType;
+    AKeyCopy.FPublicKeyPEM := LKey.PublicKeyPEM;
+  end;
 end;
 
 
@@ -732,111 +815,99 @@ end;
 function TMVCJWKSClient.GetSignerForToken(
   const AJWTHeaderJSON: string): IJWTSigner;
 var
+  LHeaderValue: TJsonBaseObject;
   LHeader: TJsonObject;
   LKid, LAlg, LEffectiveAlg: string;
   LKey: TJWKKey;
-  LEffectiveKey: TJWKKey;
-  LPair: TPair<string, TJWKKey>;
 begin
   Result := nil;
 
-  LHeader := TJsonObject.Parse(AJWTHeaderJSON) as TJsonObject;
+  // The header comes from the token: a value of another type (an "alg" that
+  // is null or an array) means no key, not an exception
   try
-    LKid := LHeader.S['kid'];
-    LAlg := LHeader.S['alg'];
-  finally
-    LHeader.Free;
-  end;
-
-  // Ensure keys are loaded
-  if IsCacheExpired then
-  begin
-    TMonitor.Enter(FLock);
-    try
-      if IsCacheExpired then
-        FetchKeys;
-    finally
-      TMonitor.Exit(FLock);
+    LHeaderValue := TJsonBaseObject.Parse(AJWTHeaderJSON);
+  except
+    on E: Exception do
+    begin
+      LogW('JWKS: The token header is not valid JSON: ' + E.Message);
+      Exit(nil);
     end;
   end;
-
-  TMonitor.Enter(FLock);
   try
-    if not LKid.IsEmpty then
+    if not (LHeaderValue is TJsonObject) then
     begin
-      // Look up by kid
-      if FKeys.TryGetValue(LKid, LKey) then
-      begin
-        // Validate algorithm compatibility
-        if (not LAlg.IsEmpty) and (not LKey.Algorithm.IsEmpty) and
-           (not SameText(LAlg, LKey.Algorithm)) then
-        begin
-          LogW('JWKS: Algorithm mismatch for kid=' + LKid +
-            ' (token=' + LAlg + ', key=' + LKey.Algorithm + ')');
-          Exit(nil);
-        end;
-        LKey := FKeys[LKid]; // re-read under lock
-      end
-      else
-        LKey := nil;
-    end
-    else
+      LogW('JWKS: The token header is not a JSON object');
+      Exit(nil);
+    end;
+    LHeader := TJsonObject(LHeaderValue);
+    if LHeader.Types['kid'] = jdtString then
+      LKid := LHeader.S['kid'];
+    if LHeader.Types['alg'] = jdtString then
+      LAlg := LHeader.S['alg'];
+    if (LHeader.Contains('kid') and (LHeader.Types['kid'] <> jdtString))
+      or (LHeader.Contains('alg') and (LHeader.Types['alg'] <> jdtString)) then
     begin
-      // No kid in token header - find first key matching algorithm
-      LKey := nil;
-      for LPair in FKeys do
+      LogW('JWKS: "kid" or "alg" in the token header is not a string');
+      Exit(nil);
+    end;
+  finally
+    LHeaderValue.Free;
+  end;
+
+  LKey := nil;
+  try
+    TMonitor.Enter(FLock);
+    try
+      // Ensure keys are loaded
+      if IsCacheExpired and CanRefetch then
+        TryFetchKeys;
+      if FKeys.Count = 0 then
+        // the last fetch failed less than JWKS_MIN_REFETCH_INTERVAL_SECONDS ago
+        raise EMVCJWKSException.CreateFmt('JWKS: No keys available from %s (the last fetch failed)',
+          [IfThen(FJWKSURI <> '', FJWKSURI, FIssuerURL)]);
+      // If kid not found, try refetching (handles key rotation)
+      if not FindKeyCopy(LKid, LAlg, LKey) and (not LKid.IsEmpty) then
       begin
-        if (LPair.Value.Algorithm.IsEmpty) or SameText(LPair.Value.Algorithm, LAlg) then
+        if CanRefetch then
         begin
-          LKey := LPair.Value;
-          Break;
+          LogI('JWKS: Key kid=' + LKid + ' not found in cache, refetching for key rotation');
+          TryFetchKeys;
+          FindKeyCopy(LKid, LAlg, LKey);
         end;
       end;
-    end;
-  finally
-    TMonitor.Exit(FLock);
-  end;
-
-  // If kid not found, try refetching (handles key rotation)
-  if (not LKid.IsEmpty) and (LKey = nil) then
-  begin
-    LogI('JWKS: Key kid=' + LKid + ' not found in cache, refetching for key rotation');
-    TMonitor.Enter(FLock);
-    try
-      FetchKeys;
-      FKeys.TryGetValue(LKid, LKey);
     finally
       TMonitor.Exit(FLock);
     end;
-  end;
 
-  if LKey = nil then
-  begin
-    LogW('JWKS: No matching key found (kid=' + LKid + ', alg=' + LAlg + ')');
-    Exit(nil);
-  end;
+    if LKey = nil then
+    begin
+      LogW('JWKS: No matching key found (kid=' + LKid + ', alg=' + LAlg + ')');
+      Exit(nil);
+    end;
 
-  // Determine effective algorithm without mutating the cached key.
-  // The JWK's declared algorithm is authoritative; if absent, infer from
-  // token alg + key type with compatibility validation.
-  LEffectiveAlg := InferAlgorithm(LKey, LAlg);
-  if not IsAlgorithmCompatibleWithKeyType(LEffectiveAlg, LKey.KeyType) then
-  begin
-    LogW('JWKS: Algorithm ' + LEffectiveAlg + ' is not compatible with key type ' +
-      LKey.KeyType + ' (kid=' + LKid + ')');
-    Exit(nil);
-  end;
+    // Validate algorithm compatibility
+    if (not LKid.IsEmpty) and (not LAlg.IsEmpty) and (not LKey.Algorithm.IsEmpty) and
+       (not SameText(LAlg, LKey.Algorithm)) then
+    begin
+      LogW('JWKS: Algorithm mismatch for kid=' + LKid +
+        ' (token=' + LAlg + ', key=' + LKey.Algorithm + ')');
+      Exit(nil);
+    end;
 
-  // Create a signer using the effective algorithm (never mutate the cached key)
-  LEffectiveKey := TJWKKey.Create;
-  try
-    LEffectiveKey.FKeyId := LKey.KeyId;
-    LEffectiveKey.FAlgorithm := LEffectiveAlg;
-    LEffectiveKey.FKeyType := LKey.KeyType;
-    LEffectiveKey.FPublicKeyPEM := LKey.PublicKeyPEM;
-    Result := CreateSignerForKey(LEffectiveKey);
+    // Determine effective algorithm. LKey is this call's own copy.
+    // The JWK's declared algorithm is authoritative; if absent, infer from
+    // token alg + key type with compatibility validation.
+    LEffectiveAlg := InferAlgorithm(LKey, LAlg);
+    if not IsAlgorithmCompatibleWithKeyType(LEffectiveAlg, LKey.KeyType) then
+    begin
+      LogW('JWKS: Algorithm ' + LEffectiveAlg + ' is not compatible with key type ' +
+        LKey.KeyType + ' (kid=' + LKid + ')');
+      Exit(nil);
+    end;
+    LKey.FAlgorithm := LEffectiveAlg;
+    Result := CreateSignerForKey(LKey);
   finally
-    LEffectiveKey.Free;
+    LKey.Free;
   end;
 end;
 
@@ -844,6 +915,7 @@ procedure TMVCJWKSClient.RefreshKeys;
 begin
   TMonitor.Enter(FLock);
   try
+    FLastAttemptTime := Now;
     FetchKeys;
   finally
     TMonitor.Exit(FLock);
