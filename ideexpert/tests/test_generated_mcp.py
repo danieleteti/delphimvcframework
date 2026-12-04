@@ -323,9 +323,11 @@ def test_stdio(case_dir, expect_resources, expect_log_file=True):
           os.path.isfile(os.path.join(bin_dir, server["command"])) and server["args"] == ["--transport", "stdio"],
           str(server))
     # OpenCode does not read .mcp.json: it has its own file and its own shape
-    oc = json.load(open(os.path.join(bin_dir, "opencode.json"), encoding="utf-8"))["mcp"]["TestProject"]
+    # (mcp.servers.<name>; a server connects unless "disabled" is true)
+    oc = json.load(open(os.path.join(bin_dir, "opencode.json"), encoding="utf-8"))["mcp"]["servers"]["TestProject"]
     check("bin\\opencode.json: local server, one command array pointing at the built executable",
-          oc["type"] == "local" and oc["enabled"] is True and oc["command"][1:] == ["--transport", "stdio"]
+          oc["type"] == "local" and not oc.get("disabled", False) and "enabled" not in oc
+          and oc["command"][1:] == ["--transport", "stdio"]
           and os.path.isfile(os.path.join(bin_dir, oc["command"][0])), str(oc))
     return project
 
