@@ -139,6 +139,18 @@ type
 
   end;
 
+  { OnBeforeParseHook: runs before the body is read, also when it is not JSON.
+    The header x-refuse: 1 makes it raise. }
+  TTestJSONRPCParseHookClass = class(TObject)
+  private
+    fHistory: string;
+  public
+    procedure OnBeforeParseHook(const Context: TWebContext; const JSON: TJsonObject);
+    procedure OnBeforeRoutingHook(const Context: TWebContext; const JSON: TJsonObject);
+    procedure OnAfterCallHook(const Context: TWebContext; const JSON: TJsonObject);
+    function Request1: string;
+  end;
+
 implementation
 
 uses
@@ -308,6 +320,34 @@ end;
 function TTestJSONRPCClass.Subtract(Value1, Value2: Int64): Integer;
 begin
   Result := Value1 - Value2;
+end;
+
+{ TTestJSONRPCParseHookClass }
+
+procedure TTestJSONRPCParseHookClass.OnBeforeParseHook(const Context: TWebContext; const JSON: TJsonObject);
+begin
+  Assert(not Assigned(JSON), 'JSON assigned in OnBeforeParseHook');
+  fHistory := 'OnBeforeParseHook';
+  if Context.Request.Headers['x-refuse'] = '1' then
+    raise Exception.Create('refused before parse');
+end;
+
+procedure TTestJSONRPCParseHookClass.OnBeforeRoutingHook(const Context: TWebContext; const JSON: TJsonObject);
+begin
+  fHistory := fHistory + '|OnBeforeRoutingHook';
+end;
+
+procedure TTestJSONRPCParseHookClass.OnAfterCallHook(const Context: TWebContext; const JSON: TJsonObject);
+begin
+  fHistory := fHistory + '|OnAfterCallHook';
+  if Assigned(JSON) and JSON.Contains('error') then
+    fHistory := fHistory + '|error';
+  Context.Response.CustomHeaders.Values['x-history'] := fHistory;
+end;
+
+function TTestJSONRPCParseHookClass.Request1: string;
+begin
+  Result := 'empty';
 end;
 
 { TTestJSONRPCHookClass }

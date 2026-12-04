@@ -330,6 +330,14 @@ raise on UniDAC). Then build every project and list the changed files.
 
 ### Added
 
+- **JSON-RPC: `OnBeforeParseHook`.** A published object may declare
+  `procedure OnBeforeParseHook(const Context: TWebContext; const JSON: TJsonObject)`:
+  it is called before the body is read, with `JSON = nil`, so a check that needs
+  only the request (headers, verb, client) runs also when the body is not valid
+  JSON. Raise to refuse the request. When the hook exists, `OnAfterCallHook` runs
+  also for a parse error. The name is reserved like the other hooks. mcp-server-delphi
+  uses it to refuse a foreign `Origin` with 403 before the body is parsed.
+
 - **`TMVCActiveRecord` on Devart UniDAC connections** (package `dmvcframeworkUniDAC`, unit
   `MVCFramework.ActiveRecord.UniDAC`; it requires UniDAC and is not part of `dmvcframeworkRT`;
   package files for Delphi 10.2 to 13, built and tested with 13 Florence only). UniDAC is configured

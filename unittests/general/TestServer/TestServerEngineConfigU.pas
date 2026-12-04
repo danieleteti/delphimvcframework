@@ -81,6 +81,11 @@ begin
     begin
       Result := TTestJSONRPCHookClassWithGet.Create
     end, '/jsonrpcclass1withget')
+    .PublishObject(
+    function: TObject
+    begin
+      Result := TTestJSONRPCParseHookClass.Create
+    end, '/jsonrpcparsehook')
     .AddController(TTestFaultController)
     .AddController(TTestFault2Controller,
     function: TMVCController

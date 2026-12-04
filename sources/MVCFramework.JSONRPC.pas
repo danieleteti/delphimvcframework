@@ -57,11 +57,16 @@ const
   JSONRPC_DATA = 'data';
 
 const
+  { Called before the body is read, with Value = nil: a check that needs only
+    the request (headers, verb, client) runs even when the body is not valid
+    JSON. Raise to refuse the request. When it exists, OnAfterCallHook runs
+    also for a parse error. }
+  JSONRPC_HOOKS_ON_BEFORE_PARSE = 'OnBeforeParseHook';
   JSONRPC_HOOKS_ON_BEFORE_ROUTING = 'OnBeforeRoutingHook';
   JSONRPC_HOOKS_ON_BEFORE_CALL = 'OnBeforeCallHook';
   JSONRPC_HOOKS_ON_AFTER_CALL = 'OnAfterCallHook';
-  JSONRPC_HOOKS_METHOD_NAMES: array [0 .. 2] of string = (JSONRPC_HOOKS_ON_BEFORE_ROUTING, JSONRPC_HOOKS_ON_BEFORE_CALL,
-    JSONRPC_HOOKS_ON_AFTER_CALL);
+  JSONRPC_HOOKS_METHOD_NAMES: array [0 .. 3] of string = (JSONRPC_HOOKS_ON_BEFORE_PARSE,
+    JSONRPC_HOOKS_ON_BEFORE_ROUTING, JSONRPC_HOOKS_ON_BEFORE_CALL, JSONRPC_HOOKS_ON_AFTER_CALL);
 
   {
     http://www.jsonrpc.org/historical/json-rpc-over-http.html#response-codes
@@ -1569,6 +1574,7 @@ var
   lJSONResp: TJDOJsonObject;
   lBeforeCallHookHasBeenInvoked: Boolean;
   lBeforeRoutingHookHasBeenInvoked: Boolean;
+  lBeforeParseHookHasBeenInvoked: Boolean;
   lAfterCallHookHasBeenInvoked: Boolean;
   lHTTPVerb: TMVCHTTPMethodType;
   lIsMethodCallableWithGET: Boolean;
@@ -1578,6 +1584,7 @@ begin
   lBeforeCallHookHasBeenInvoked := False;
   lAfterCallHookHasBeenInvoked := False;
   lBeforeRoutingHookHasBeenInvoked := False;
+  lBeforeParseHookHasBeenInvoked := False;
   lRTTIType := nil;
   lReqID := TValue.Empty;
   SetLength(lParamsToInject, 0);
@@ -1586,13 +1593,18 @@ begin
   try
     try
       lHTTPVerb := Context.Request.HTTPMethod;
+      lRTTIType := lRTTI.GetType(fRPCInstance.ClassType);
+      if Assigned(lRTTIType.GetMethod(JSONRPC_HOOKS_ON_BEFORE_PARSE)) then
+      begin
+        lBeforeParseHookHasBeenInvoked := True;
+        TryToCallMethod(lRTTIType, JSONRPC_HOOKS_ON_BEFORE_PARSE, nil);
+      end;
       lJSON := GetPayloadFromRequest(lHTTPVerb, Context.Request);
       try
         if not Assigned(lJSON) then
         begin
           raise EMVCJSONRPCParseError.Create;
         end;
-        lRTTIType := lRTTI.GetType(fRPCInstance.ClassType);
 
         { read before CreateRequest checks the version: an invalid request whose
           id can be read answers with that id (the spec wants null only when it
@@ -1754,9 +1766,9 @@ begin
         end;
       end;
     end; // except
-    { Call OnAfterCallHook if either the routing hook or the call hook was invoked.
+    { Call OnAfterCallHook if the parse, the routing or the call hook was invoked.
       This ensures the hook runs even on errors (e.g. for setting response headers). }
-    if (lBeforeCallHookHasBeenInvoked or lBeforeRoutingHookHasBeenInvoked) and
+    if (lBeforeCallHookHasBeenInvoked or lBeforeRoutingHookHasBeenInvoked or lBeforeParseHookHasBeenInvoked) and
        (not lAfterCallHookHasBeenInvoked) then
     begin
       try

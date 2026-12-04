@@ -574,6 +574,12 @@ type
     procedure TestHooksWhenOnBeforeCallHookRaisesError;
     [Test]
     procedure TestHooksWhenOnBeforeRoutingHookRaisesError;
+    [Test]
+    procedure TestParseHook;
+    [Test]
+    procedure TestParseHookWhenBodyIsNotJSON;
+    [Test]
+    procedure TestParseHookWhenItRaises;
     //record tests
     [Test]
     procedure TestRequest_NoParams_SingleRecordAsResult;
@@ -4575,6 +4581,33 @@ begin
   var lResp := FExecutor3.ExecuteRequest(lRequest1);
   Assert.areEqual('OnBeforeRoutingHook|OnBeforeCallHook|OnAfterCallHook',
     FExecutor3.HTTPResponse.HeaderValue['x-history']);
+end;
+
+procedure TJSONRPCServerTest.TestParseHook;
+begin
+  var lRes := TMVCRESTClient.New.BaseURL(TEST_SERVER_ADDRESS, 8888)
+    .Post('/jsonrpcparsehook', '{"jsonrpc":"2.0","method":"request1","id":1}');
+  Assert.areEqual('OnBeforeParseHook|OnBeforeRoutingHook|OnAfterCallHook', lRes.HeaderValue('x-history'));
+  Assert.Contains(lRes.Content, '"empty"');
+end;
+
+procedure TJSONRPCServerTest.TestParseHookWhenBodyIsNotJSON;
+begin
+  // a parse error: OnAfterCallHook still runs, because the parse hook ran
+  var lRes := TMVCRESTClient.New.BaseURL(TEST_SERVER_ADDRESS, 8888)
+    .Post('/jsonrpcparsehook', '{ this is not json');
+  Assert.areEqual('OnBeforeParseHook|OnAfterCallHook|error', lRes.HeaderValue('x-history'));
+  Assert.Contains(lRes.Content, '-32700');
+end;
+
+procedure TJSONRPCServerTest.TestParseHookWhenItRaises;
+begin
+  // the body is valid, but the hook refuses the request before reading it
+  var lRes := TMVCRESTClient.New.BaseURL(TEST_SERVER_ADDRESS, 8888)
+    .AddHeader('x-refuse', '1')
+    .Post('/jsonrpcparsehook', '{"jsonrpc":"2.0","method":"request1","id":1}');
+  Assert.areEqual('OnBeforeParseHook|OnAfterCallHook|error', lRes.HeaderValue('x-history'));
+  Assert.DoesNotContain(lRes.Content, '"empty"');
 end;
 
 procedure TJSONRPCServerTest.TestHooksNotif;
