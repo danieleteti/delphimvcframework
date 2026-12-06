@@ -87,6 +87,7 @@ type
     fPriority: TMVCDotEnvPriority;
     fEnvPath: string;
     fEnvDict: TMVCDotEnvDictionary;
+    fQuotedKeys: TDictionary<string, Boolean>; // keys whose last value was quoted, across all files
     fLoggerProc: TProc<String>;
     fProfiles: TList<String>;
     fSkipDefaultEnv: Boolean;
@@ -258,6 +259,7 @@ begin
   end;
   DoLog('Path = ' + fEnvPath);
   fEnvDict.Clear;
+  fQuotedKeys.Clear;
   lAllProfiles := ['default'] + fProfiles.ToArray();
   if fSkipDefaultEnv then
   begin
@@ -299,6 +301,7 @@ begin
   fState := TdotEnvEngineState.created;
   fProfiles := TList<String>.Create;
   fEnvDict := TMVCDotEnvDictionary.Create;
+  fQuotedKeys := TDictionary<string, Boolean>.Create;
   fEnvPath := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)));
   fPriority := TMVCDotEnvPriority.EnvThenFile;
   fSkipDefaultEnv := False;
@@ -307,6 +310,7 @@ end;
 destructor TMVCDotEnv.Destroy;
 begin
   FreeAndNil(fEnvDict);
+  fQuotedKeys.Free;
   fProfiles.Free;
   inherited;
 end;
@@ -474,7 +478,7 @@ begin
   lDotEnvCode := TFile.ReadAllText(EnvFilePath);
   lParser := TMVCDotEnvParser.Create;
   try
-    lParser.Parse(fEnvDict, lDotEnvCode);
+    lParser.Parse(fEnvDict, lDotEnvCode, fQuotedKeys);
     DoLog('Applied file ' + EnvFilePath);
   finally
     lParser.Free;

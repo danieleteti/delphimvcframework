@@ -96,6 +96,39 @@ a Minimal API route or a controller), is fine. `APIGuardHTTPFilter(nil)` raises 
 
 Register a guard once: two filters over the same guard would count every request twice.
 
+**One guard per process under WebBroker (ISAPI, Apache, Windows service, FastCGI, console
+WebBroker).** WebBroker creates one web module, and so one engine, for every concurrent request it
+serves, and calls `WebModuleCreate` (or the `ConfigureEngine` callback given to
+`TMVCServerFactory.CreateWebBroker`) once per module. A guard created there is one guard per
+module: each sees only the requests its module happens to serve, counts never reach a threshold,
+and an IP blocked by one module is let through by the others. Create the guard once, in the
+`initialization` section of the unit, keep it in a unit-level `IMVCAPIGuard` variable, set it to
+`nil` in `finalization`, and pass the same instance to every engine:
+
+```delphi
+var
+  gGuard: IMVCAPIGuard;
+
+procedure TMyWebModule.WebModuleCreate(Sender: TObject);
+begin
+  fMVC := TMVCEngine.Create(Self);
+  fMVC.Use(APIGuardHTTPFilter(gGuard)); // the same guard for every web module
+  // ...
+end;
+
+initialization
+  gGuard := TMVCAPIGuard.Create;
+  gGuard.BruteForce.OnPaths(['/auth/login']);
+
+finalization
+  gGuard := nil;
+```
+
+This is what the IDE wizard generates. The same holds for a rate limit: give
+`TMVCRateLimitOptions.Storage` one storage created in `initialization`, or each module keeps its
+own counter. Indy Direct and HTTP.sys build a single engine, so a guard created in
+`ConfigureEngine` is already one per process there.
+
 ---
 
 ## How a request is processed

@@ -212,11 +212,11 @@ begin
     Result.SetJWKSProvider(AOptions.JWKSProvider);
 end;
 
-function OIDCLoginHTTPFilter(const AOptions: TMVCOIDCOptions): TMVCHTTPFilter;
+function OIDCLoginHTTPFilter(const AFlow: IMVCOIDCAuthenticationFlow): TMVCHTTPFilter;
 var
   lFlow: IMVCOIDCAuthenticationFlow;
 begin
-  lFlow := NewOIDCFlow(AOptions, nil);
+  lFlow := AFlow;
   Result :=
     procedure(const AContext: TWebContext; const ANext: TMVCHTTPFilterNext)
     var
@@ -244,11 +244,11 @@ begin
 end;
 
 // a request without the session gets the redirect to the login
-function OIDCEndpointFilter(const AOptions: TMVCOIDCOptions): TMVCEndpointFilter;
+function OIDCEndpointFilter(const AFlow: IMVCOIDCAuthenticationFlow): TMVCEndpointFilter;
 var
   lFlow: IMVCOIDCAuthenticationFlow;
 begin
-  lFlow := NewOIDCFlow(AOptions, ControllersOnly(AOptions.OnAuthRequired));
+  lFlow := AFlow;
   Result :=
     function(const AContext: TWebContext; const ANext: TMVCEndpointFilterNext): IMVCResponse
     var
@@ -263,8 +263,13 @@ begin
 end;
 
 function OIDCAuthenticationBundle(const AOptions: TMVCOIDCOptions): IMVCFilterBundle;
+var
+  lFlow: IMVCOIDCAuthenticationFlow;
 begin
-  Result := TMVCFilterBundle.Create([OIDCLoginHTTPFilter(AOptions)], [OIDCEndpointFilter(AOptions)]);
+  // one flow for both filters: one discovery cache, one set of startup logs
+  // (HandleAuthURL never calls OnAuthRequired, so the login filter can share it)
+  lFlow := NewOIDCFlow(AOptions, ControllersOnly(AOptions.OnAuthRequired));
+  Result := TMVCFilterBundle.Create([OIDCLoginHTTPFilter(lFlow)], [OIDCEndpointFilter(lFlow)]);
 end;
 
 end.

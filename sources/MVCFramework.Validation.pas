@@ -101,6 +101,14 @@ type
     function GetErrorMessage: string; virtual;
 
     /// <summary>
+    /// False (default): a NullableXxx value reaches Validate already unwrapped
+    /// (the underlying value, or TValue.Empty when null), so value validators
+    /// check what is inside and treat null as "nothing to check".
+    /// True: Validate receives the Nullable record itself (MVCRequired reads HasValue).
+    /// </summary>
+    function ReceivesNullableAsRecord: Boolean; virtual;
+
+    /// <summary>
     /// Custom error message (can be empty to use default)
     /// </summary>
     property ErrorMessage: string read FErrorMessage write FErrorMessage;
@@ -145,7 +153,62 @@ type
   /// </summary>
   EMVCStorageValidationException = class(EMVCValidationException);
 
+/// <summary>
+/// NullableXxx record -> its underlying value, or TValue.Empty when null.
+/// Any other value is returned unchanged.
+/// </summary>
+function UnwrapNullableValue(const AValue: TValue): TValue;
+
+/// <summary>
+/// The value AValidator must receive: the raw value when the validator
+/// ReceivesNullableAsRecord, the unwrapped Nullable value otherwise.
+/// </summary>
+function ValueForValidator(const AValidator: TMVCValidatorBase; const AValue: TValue): TValue;
+
 implementation
+
+uses
+  System.TypInfo;
+
+type
+  TNullableFields = record
+    HasValue, Value: TRttiField; // both nil when the record is not a Nullable
+  end;
+
+var
+  // the fields of each Nullable type, looked up once: GetType takes the RTTI package lock
+  gNullableFieldsLock: TObject = nil;
+  gNullableFields: TDictionary<PTypeInfo, TNullableFields> = nil;
+  gNullableRttiContext: TRttiContext; // keeps the cached TRttiField instances alive
+
+function GetNullableFields(const ATypeInfo: PTypeInfo; out AFields: TNullableFields): Boolean;
+var
+  lType: TRttiType;
+begin
+  TMonitor.Enter(gNullableFieldsLock);
+  try
+    if not gNullableFields.TryGetValue(ATypeInfo, AFields) then
+    begin
+      AFields.HasValue := nil;
+      AFields.Value := nil;
+      lType := gNullableRttiContext.GetType(ATypeInfo);
+      if lType <> nil then
+      begin
+        AFields.HasValue := lType.GetField('fHasValue');
+        AFields.Value := lType.GetField('fValue');
+        if (AFields.HasValue = nil) or (AFields.Value = nil) then
+        begin
+          AFields.HasValue := nil;
+          AFields.Value := nil;
+        end;
+      end;
+      gNullableFields.Add(ATypeInfo, AFields);
+    end;
+  finally
+    TMonitor.Exit(gNullableFieldsLock);
+  end;
+  Result := AFields.Value <> nil;
+end;
 
 { TMVCValidationErrors }
 
@@ -181,6 +244,42 @@ begin
   Result := FErrorMessage;
   if Result.IsEmpty then
     Result := 'Validation failed';
+end;
+
+function TMVCValidatorBase.ReceivesNullableAsRecord: Boolean;
+begin
+  Result := False;
+end;
+
+// Unwraps a Nullable<T> TValue into its underlying primitive TValue so that
+// validators that don't understand tkRecord (MVCEmail, MVCMaxLength, MVCRange,
+// ...) can inspect the real value. Null (HasValue=false) returns an empty
+// TValue so validators that treat IsEmpty as "skip" still behave correctly.
+// The NullableXxx records expose properties but not via RTTI, so we read the
+// backing fValue/fHasValue fields directly (fHasValue = '_' when set).
+function UnwrapNullableValue(const AValue: TValue): TValue;
+var
+  lFields: TNullableFields;
+begin
+  Result := AValue;
+  if (AValue.TypeInfo = nil) or (AValue.Kind <> tkRecord) then
+    Exit;
+  if not string(AValue.TypeInfo.Name).StartsWith('Nullable', True) then
+    Exit;
+  if not GetNullableFields(AValue.TypeInfo, lFields) then
+    Exit;
+  if lFields.HasValue.GetValue(AValue.GetReferenceToRawData).AsString = '_' then
+    Result := lFields.Value.GetValue(AValue.GetReferenceToRawData)
+  else
+    Result := TValue.Empty;
+end;
+
+function ValueForValidator(const AValidator: TMVCValidatorBase; const AValue: TValue): TValue;
+begin
+  if AValidator.ReceivesNullableAsRecord then
+    Result := AValue
+  else
+    Result := UnwrapNullableValue(AValue);
 end;
 
 { EMVCValidationException }
@@ -234,5 +333,17 @@ begin
   FValidationErrors.Free;
   inherited;
 end;
+
+initialization
+
+gNullableFieldsLock := TObject.Create;
+gNullableFields := TDictionary<PTypeInfo, TNullableFields>.Create;
+gNullableRttiContext := TRttiContext.Create;
+
+finalization
+
+gNullableRttiContext.Free;
+gNullableFields.Free;
+gNullableFieldsLock.Free;
 
 end.

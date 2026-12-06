@@ -276,6 +276,19 @@ type
     procedure TestPBKDF2_SHA256;
     [Test]
     procedure TestPBKDF2_PRFFailureDoesNotReachTheClient;
+    // PBKDF2 over System.Hash (no OpenSSL)
+    [Test]
+    procedure TestPBKDF2_RTL_SHA1_RFC6070;
+    [Test]
+    procedure TestPBKDF2_RTL_SHA256;
+    [Test]
+    procedure TestPBKDF2_RTL_SHA512;
+    [Test]
+    procedure TestPBKDF2_RTL_SHA1_EqualsIndy;
+    [Test]
+    procedure TestPBKDF2_RTL_PasswordLongerThanTheBlock;
+    [Test]
+    procedure TestRandomBytes;
   end;
 
   [TestFixture]
@@ -2386,6 +2399,116 @@ begin
         'the internal error reached the client message: ' + E.Message);
     end;
   end;
+end;
+
+// Expected values: RFC 6070 for SHA-1; SHA-256/SHA-512 cross-checked with Python's hashlib.pbkdf2_hmac
+
+procedure TTestCryptUtils.TestPBKDF2_RTL_SHA1_RFC6070;
+var
+  P, S: TBytes;
+begin
+  P := TEncoding.ASCII.GetBytes('password');
+  S := TEncoding.ASCII.GetBytes('salt');
+  Assert.AreEqual('0C60C80F961F0E71F3A9B524AF6012062FE037A6', BytesToHexString(PBKDF2(P, S, 1, 20, pbhSHA1)));
+  Assert.AreEqual('EA6C014DC72D6F8CCD1ED92ACE1D41F0D8DE8957', BytesToHexString(PBKDF2(P, S, 2, 20, pbhSHA1)));
+  Assert.AreEqual('4B007901B765489ABEAD49D926F721D065A429C1', BytesToHexString(PBKDF2(P, S, 4096, 20, pbhSHA1)));
+  // two blocks, the second one truncated
+  P := TEncoding.ASCII.GetBytes('passwordPASSWORDpassword');
+  S := TEncoding.ASCII.GetBytes('saltSALTsaltSALTsaltSALTsaltSALTsalt');
+  Assert.AreEqual('3D2EEC4FE41C849B80C8D83662C0E44A8B291A964CF2F07038', BytesToHexString(PBKDF2(P, S, 4096, 25, pbhSHA1)));
+end;
+
+procedure TTestCryptUtils.TestPBKDF2_RTL_SHA256;
+var
+  P, S: TBytes;
+begin
+  P := TEncoding.ASCII.GetBytes('password');
+  S := TEncoding.ASCII.GetBytes('salt');
+  Assert.AreEqual('120FB6CFFCF8B32C43E7225256C4F837A86548C92CCC35480805987CB70BE17B',
+    BytesToHexString(PBKDF2(P, S, 1, 32, pbhSHA256)));
+  Assert.AreEqual('C5E478D59288C841AA530DB6845C4C8D962893A001CE4E11A4963873AA98134A',
+    BytesToHexString(PBKDF2(P, S, 4096, 32, pbhSHA256)));
+  P := TEncoding.ASCII.GetBytes('passwordPASSWORDpassword');
+  S := TEncoding.ASCII.GetBytes('saltSALTsaltSALTsaltSALTsaltSALTsalt');
+  Assert.AreEqual('348C89DBCBD32B2F32D814B8116E84CF2B17347EBC1800181C4E2A1FB8DD53E1C635518C7DAC47E9',
+    BytesToHexString(PBKDF2(P, S, 4096, 40, pbhSHA256)));
+end;
+
+procedure TTestCryptUtils.TestPBKDF2_RTL_SHA512;
+begin
+  Assert.AreEqual('867F70CF1ADE02CFF3752599A3A53DC4AF34C7A669815AE5D513554E1C8CF252' +
+    'C02D470A285A0501BAD999BFE943C08F050235D7D68B1DA55E63F73B60A57FCE',
+    BytesToHexString(PBKDF2(TEncoding.ASCII.GetBytes('password'), TEncoding.ASCII.GetBytes('salt'), 1, 64, pbhSHA512)));
+end;
+
+procedure TTestCryptUtils.TestPBKDF2_RTL_SHA1_EqualsIndy;
+const
+  // no 0: Indy's TIdHMAC replaces an empty key with a random one (TIdHMAC.InitKey)
+  LENGTHS: array [0 .. 7] of Integer = (1, 63, 64, 65, 127, 128, 129, 200);
+var
+  P, S: TBytes;
+  I, L: Integer;
+begin
+  SetLength(P, 13 + Random(20));
+  SetLength(S, 8 + Random(20));
+  for I := 0 to High(P) do
+    P[I] := Random(256);
+  for I := 0 to High(S) do
+    S[I] := Random(256);
+  Assert.AreEqual(BytesToHexString(PBKDF2(P, S, 1000, 45)), BytesToHexString(PBKDF2(P, S, 1000, 45, pbhSHA1)));
+  // around and past the 64-byte block, where the HMAC key is hashed first (RFC 2104)
+  for L in LENGTHS do
+  begin
+    SetLength(P, L);
+    if L > 0 then
+      FillChar(P[0], L, Byte(L));
+    Assert.AreEqual(BytesToHexString(PBKDF2(P, S, 50, 20)), BytesToHexString(PBKDF2(P, S, 50, 20, pbhSHA1)),
+      Format('password of %d bytes', [L]));
+  end;
+end;
+
+procedure TTestCryptUtils.TestPBKDF2_RTL_PasswordLongerThanTheBlock;
+var
+  P: TBytes;
+  I: Integer;
+begin
+  // 150 bytes: longer than the SHA-256 block (64) and than the SHA-512 one (128); vectors from Python's
+  // hashlib.pbkdf2_hmac
+  SetLength(P, 150);
+  for I := 0 to High(P) do
+    P[I] := Byte((I * 31 + 7) mod 256);
+  Assert.AreEqual('5eca2b57af32258b0468fac577783e56d440d0a1b25a37a2262cb79afa98e2a4',
+    BytesToHexString(PBKDF2(P, TEncoding.ASCII.GetBytes('long-password-salt'), 1000, 32, pbhSHA256)).ToLower);
+  Assert.AreEqual('36a49e3fc2cb1c68f2146f814f0a1adf46f654b063dbc5f3b576408a4ff7131b' +
+    'ce08cfebc16e610a763c34be024d5c376571da1b5e0e026b2e96fa09f154c640',
+    BytesToHexString(PBKDF2(P, TEncoding.ASCII.GetBytes('long-password-salt'), 1000, 64, pbhSHA512)).ToLower);
+  // an empty password is an empty HMAC key (RFC 2104), not a random one
+  Assert.AreEqual('ea6cc46432e45da0dd8e724053e9489c1168aebf',
+    BytesToHexString(PBKDF2(nil, TEncoding.ASCII.GetBytes('salt'), 50, 20, pbhSHA1)).ToLower);
+  Assert.AreEqual('e8be868c60d0f2c7cb62f3d3f6fba97e25c2be46988083686b41aa03f5789fae',
+    BytesToHexString(PBKDF2(nil, TEncoding.ASCII.GetBytes('salt'), 50, 32, pbhSHA256)).ToLower);
+  // SHA-512 with more than one iteration
+  Assert.AreEqual('d197b1b33db0143e018b12f3d1d1479e6cdebdcc97c5c0f87f6902e072f457b5' +
+    '143f30602641b3d55cd335988cb36b84376060ecd532e039b742a239434af2d5',
+    BytesToHexString(PBKDF2(TEncoding.ASCII.GetBytes('password'), TEncoding.ASCII.GetBytes('salt'), 4096, 64,
+    pbhSHA512)).ToLower);
+end;
+
+procedure TTestCryptUtils.TestRandomBytes;
+var
+  A, B: TBytes;
+begin
+  Assert.AreEqual(0, Integer(Length(RandomBytes(0))));
+  A := RandomBytes(32);
+  B := RandomBytes(32);
+  Assert.AreEqual(32, Integer(Length(A)));
+  Assert.AreNotEqual(BytesToHexString(A), BytesToHexString(B), 'two draws of 256 bits must differ');
+  Assert.AreNotEqual(StringOfChar('0', 64), BytesToHexString(A));
+  Assert.WillRaise(
+    procedure
+    begin
+      RandomBytes(-1);
+    end, EArgumentOutOfRangeException);
 end;
 
 { TTestUTC }

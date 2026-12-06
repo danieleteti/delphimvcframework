@@ -90,6 +90,8 @@ type
 
     function ParseIfExpression: Variant;
     function ParseIfExpressionInner: Variant;
+    function StrAsNumber(const Value: Variant): Variant;
+    procedure CoerceForCompare(var Left, Right: Variant; const AOrdering: Boolean);
     function ParseLogical: Variant;
     function ParseRelational: Variant;
     function ParseAdditive: Variant;
@@ -321,7 +323,7 @@ begin
         begin
           if VarIsNumeric(Args[I]) then
             raise Exception.Create('Sort requires all arguments to be of the same type (all numeric or all strings)');
-          StringValues[I] := VarToStr(Args[I]);
+          StringValues[I] := VariantToString(Args[I]);
         end;
 
         // QuickSort for string values
@@ -365,39 +367,39 @@ begin
   RegisterFunction('ToInteger', function(const Args: array of Variant): Variant
     begin
       ValidateArgCount('ToInteger', 1, Length(Args));
-      Result := StrToInt(VarToStr(Args[0]));
+      Result := StrToInt(VariantToString(Args[0]));
     end);
 
   // Add ToFloat function
   RegisterFunction('ToFloat', function(const Args: array of Variant): Variant
     begin
       ValidateArgCount('ToFloat', 1, Length(Args));
-      Result := StrToFloat(VarToStr(Args[0]), FFormatSettings);
+      Result := StrToFloat(VariantToString(Args[0]), FFormatSettings);
     end);
 
   // String manipulation functions
   RegisterFunction('Length', function(const Args: array of Variant): Variant
     begin
       ValidateArgCount('Length', 1, Length(Args));
-      Result := Length(VarToStr(Args[0]));
+      Result := Length(VariantToString(Args[0]));
     end);
 
   RegisterFunction('Upper', function(const Args: array of Variant): Variant
     begin
       ValidateArgCount('Upper', 1, Length(Args));
-      Result := UpperCase(VarToStr(Args[0]));
+      Result := UpperCase(VariantToString(Args[0]));
     end);
 
   RegisterFunction('Lower', function(const Args: array of Variant): Variant
     begin
       ValidateArgCount('Lower', 1, Length(Args));
-      Result := LowerCase(VarToStr(Args[0]));
+      Result := LowerCase(VariantToString(Args[0]));
     end);
 
   RegisterFunction('Trim', function(const Args: array of Variant): Variant
     begin
       ValidateArgCount('Trim', 1, Length(Args));
-      Result := Trim(VarToStr(Args[0]));
+      Result := Trim(VariantToString(Args[0]));
     end);
 
   RegisterFunction('Left', function(const Args: array of Variant): Variant
@@ -406,7 +408,7 @@ begin
       Count: Integer;
     begin
       ValidateArgCount('Left', 2, Length(Args), 'string, count');
-      Str := VarToStr(Args[0]);
+      Str := VariantToString(Args[0]);
       Count := Args[1];
       if Count < 0 then
         raise Exception.Create('Left count must be non-negative');
@@ -421,7 +423,7 @@ begin
       Count: Integer;
     begin
       ValidateArgCount('Right', 2, Length(Args), 'string, count');
-      Str := VarToStr(Args[0]);
+      Str := VariantToString(Args[0]);
       Count := Args[1];
       if Count < 0 then
         raise Exception.Create('Right count must be non-negative');
@@ -437,7 +439,7 @@ begin
     begin
       if (Length(Args) < 2) or (Length(Args) > 3) then
         raise Exception.Create('Substr requires 2 or 3 arguments (string, start [, length])');
-      Str := VarToStr(Args[0]);
+      Str := VariantToString(Args[0]);
       Start := Args[1];
       if Start < 1 then
         raise Exception.Create('Substr start position must be >= 1');
@@ -457,8 +459,8 @@ begin
       Str, SubStr: string;
     begin
       ValidateArgCount('IndexOf', 2, Length(Args), 'string, substring');
-      Str := VarToStr(Args[0]);
-      SubStr := VarToStr(Args[1]);
+      Str := VariantToString(Args[0]);
+      SubStr := VariantToString(Args[1]);
       Result := Pos(SubStr, Str);
     end);
 
@@ -467,9 +469,9 @@ begin
       Str, OldStr, NewStr: string;
     begin
       ValidateArgCount('Replace', 3, Length(Args), 'string, old, new');
-      Str := VarToStr(Args[0]);
-      OldStr := VarToStr(Args[1]);
-      NewStr := VarToStr(Args[2]);
+      Str := VariantToString(Args[0]);
+      OldStr := VariantToString(Args[1]);
+      NewStr := VariantToString(Args[2]);
       Result := StringReplace(Str, OldStr, NewStr, [rfReplaceAll]);
     end);
 end;
@@ -545,7 +547,7 @@ begin
       ValidateArgCount('FormatDate', 2, Length(Args), 'date, format');
       try
         DateValue := VarToDateTime(Args[0]);
-        Format := VarToStr(Args[1]);
+        Format := VariantToString(Args[1]);
         Result := FormatDateTime(Format, DateValue);
       except
         on EVariantError do
@@ -560,7 +562,7 @@ begin
       DateValue: TDateTime;
     begin
       ValidateArgCount('ParseDate', 1, Length(Args), 'date string in YYYY-MM-DD format');
-      DateStr := VarToStr(Args[0]);
+      DateStr := VariantToString(Args[0]);
 
       // Validate format: must be exactly YYYY-MM-DD (10 characters)
       if (Length(DateStr) <> 10) or (DateStr[5] <> '-') or (DateStr[8] <> '-') or
@@ -1019,7 +1021,7 @@ begin
     begin
       // This is a unary minus on an expression, parse the expression and negate it
       if not FSkipEvaluation then
-        Result := -ParsePrimary
+        Result := -StrAsNumber(ParsePrimary) // "1.10" held as text: read with a dot, whatever the locale
       else
       begin
         ParsePrimary;  // Parse but discard
@@ -1122,6 +1124,8 @@ begin
         Right := ParseFactor;
         if not FSkipEvaluation then
         begin
+          Left := StrAsNumber(Left);
+          Right := StrAsNumber(Right);
           if Trunc(Right) = 0 then
             raise Exception.Create('Division by zero');
           Left := Trunc(Left) mod Trunc(Right);
@@ -1138,6 +1142,8 @@ begin
         Right := ParseFactor;
         if not FSkipEvaluation then
         begin
+          Left := StrAsNumber(Left);
+          Right := StrAsNumber(Right);
           if Trunc(Right) = 0 then
             raise Exception.Create('Division by zero');
           Left := Trunc(Left) div Trunc(Right);
@@ -1154,6 +1160,8 @@ begin
 
       if not FSkipEvaluation then
       begin
+        Left := StrAsNumber(Left);
+        Right := StrAsNumber(Right);
         case Op of
           '*': Left := Left * Right;
           '/':
@@ -1196,7 +1204,7 @@ begin
             else
               Left := Left + Right;
           end;
-        '-': Left := Left - Right;
+        '-': Left := StrAsNumber(Left) - StrAsNumber(Right);
       end;
     end;
     SkipWhitespace;
@@ -1220,6 +1228,7 @@ begin
     begin
       NextChar;
       Right := ParseAdditive;
+      CoerceForCompare(Left, Right, False);
       if not FSkipEvaluation then
         Result := Left = Right
       else
@@ -1232,6 +1241,7 @@ begin
       begin
         NextChar;
         Right := ParseAdditive;
+        CoerceForCompare(Left, Right, False);
         if not FSkipEvaluation then
           Result := Left <> Right
         else
@@ -1241,6 +1251,7 @@ begin
       begin
         NextChar;
         Right := ParseAdditive;
+        CoerceForCompare(Left, Right, True);
         if not FSkipEvaluation then
           Result := Left <= Right
         else
@@ -1249,6 +1260,7 @@ begin
       else
       begin
         Right := ParseAdditive;
+        CoerceForCompare(Left, Right, True);
         if not FSkipEvaluation then
           Result := Left < Right
         else
@@ -1262,6 +1274,7 @@ begin
       begin
         NextChar;
         Right := ParseAdditive;
+        CoerceForCompare(Left, Right, True);
         if not FSkipEvaluation then
           Result := Left >= Right
         else
@@ -1270,6 +1283,7 @@ begin
       else
       begin
         Right := ParseAdditive;
+        CoerceForCompare(Left, Right, True);
         if not FSkipEvaluation then
           Result := Left > Right
         else
@@ -1283,7 +1297,7 @@ begin
     SkipWhitespace;
     Right := ParseAdditive;
     if not FSkipEvaluation then
-      Result := MatchesMask(VarToStr(Left), VarToStr(Right))
+      Result := MatchesMask(VariantToString(Left), VariantToString(Right))
     else
       Result := False;
   end
@@ -1428,6 +1442,34 @@ end;
 function TExprEvaluator.GetVar(const Name: string): Variant;
 begin
   Result := GetVariable(Name);
+end;
+
+function TExprEvaluator.StrAsNumber(const Value: Variant): Variant;
+var
+  lFloat: Double;
+begin
+  // Numeric text is read with a dot decimal, never with the machine locale
+  Result := Value;
+  if VarIsStr(Value) and TryStrToFloat(VarToStr(Value), lFloat, FFormatSettings) then
+    Result := lFloat;
+end;
+
+procedure TExprEvaluator.CoerceForCompare(var Left, Right: Variant; const AOrdering: Boolean);
+begin
+  if FSkipEvaluation or (VarIsStr(Left) = VarIsStr(Right)) then
+    Exit;
+  // A number against text: compare as numbers if the text is one. Otherwise = and <> compare
+  // as text (they are simply different), while < <= > >= raise: "abc" > 18 has no answer,
+  // and a condition must not silently become true on bad input
+  Left := StrAsNumber(Left);
+  Right := StrAsNumber(Right);
+  if VarIsStr(Left) or VarIsStr(Right) then
+  begin
+    if AOrdering then
+      raise Exception.Create('Cannot compare text with a number using < <= > >=');
+    Left := VariantToString(Left);
+    Right := VariantToString(Right);
+  end;
 end;
 
 function TExprEvaluator.VariantToString(const Value: Variant): string;

@@ -52,6 +52,8 @@ type
     [Test]
     procedure TestWriteAndParseFrameRoundTrip;
     [Test]
+    procedure TestWriteFrameIsOneWriteAndParsesBack;
+    [Test]
     procedure TestParseFrameRejectsOversizedDeclaredLength;
     [Test]
     procedure TestParseFrameAcceptsPayloadWithinLimit;
@@ -259,6 +261,68 @@ begin
   lFrame := TMVCWebSocketFrameParser.CreateBinaryFrame(lPayload, False);
   Assert.AreEqual(UInt64(30000), lFrame.PayloadLength, '30000 byte payload length');
   Assert.AreEqual<Integer>(30000, Length(lFrame.Payload), '30000 byte payload array');
+end;
+
+procedure TTestWebSocketFrame.TestWriteFrameIsOneWriteAndParsesBack;
+const
+  SIZES: array[0..7] of Integer = (0, 50, 125, 126, 183, 65535, 65536, 70000);
+var
+  lSize, I: Integer;
+  lMasked: Boolean;
+  lPayload, lWritten: TBytes;
+  lOut, lIn: TMemoryStream;
+  lWriter, lReader: TIdIOHandlerStream;
+  lFrame, lParsed: TMVCWebSocketFrame;
+  lHeaderLen: Integer;
+begin
+  for lMasked := False to True do
+    for lSize in SIZES do
+    begin
+      SetLength(lPayload, lSize);
+      for I := 0 to lSize - 1 do
+        lPayload[I] := Byte(I * 7);
+      lFrame := TMVCWebSocketFrameParser.CreateBinaryFrame(lPayload, lMasked);
+      lOut := TMemoryStream.Create;
+      try
+        lWriter := TIdIOHandlerStream.Create(nil, nil, lOut);
+        try
+          lWriter.FreeStreams := False;
+          lWriter.Open;
+          TMVCWebSocketFrameParser.WriteFrame(lWriter, lFrame);
+        finally
+          lWriter.Free;
+        end;
+        // header size by RFC 6455 5.2
+        if lSize < 126 then
+          lHeaderLen := 2
+        else if lSize < 65536 then
+          lHeaderLen := 4
+        else
+          lHeaderLen := 10;
+        if lMasked then
+          Inc(lHeaderLen, 4);
+        Assert.AreEqual(Int64(lHeaderLen + lSize), lOut.Size, Format('frame size, %d bytes, masked=%s', [lSize, BoolToStr(lMasked, True)]));
+        SetLength(lWritten, lOut.Size);
+        lOut.Position := 0;
+        if lOut.Size > 0 then
+          lOut.ReadBuffer(lWritten[0], lOut.Size);
+      finally
+        lOut.Free;
+      end;
+      lReader := MakeReceivingIOHandler(lWritten, lIn);
+      try
+        // a masked frame is what a server receives; an unmasked one what a client receives
+        lParsed := TMVCWebSocketFrameParser.ParseFrame(lReader, lMasked, 0);
+        Assert.IsTrue(lParsed.Fin);
+        Assert.AreEqual(UInt64(lSize), lParsed.PayloadLength, Format('parsed length, %d bytes', [lSize]));
+        for I := 0 to lSize - 1 do
+          if lParsed.Payload[I] <> Byte(I * 7) then
+            Assert.Fail(Format('payload byte %d of %d (masked=%s)', [I, lSize, BoolToStr(lMasked, True)]));
+      finally
+        lReader.Free;
+        lIn.Free;
+      end;
+    end;
 end;
 
 procedure TTestWebSocketFrame.TestParseFrameRejectsOversizedDeclaredLength;

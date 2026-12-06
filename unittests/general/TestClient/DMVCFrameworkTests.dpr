@@ -98,6 +98,7 @@ uses
   MVCFramework.WebSocket.ConnectionManager in '..\..\..\sources\MVCFramework.WebSocket.ConnectionManager.pas',
   MVCFramework.WebSocket.RateLimiter in '..\..\..\sources\MVCFramework.WebSocket.RateLimiter.pas',
   ValidationTestsU in 'ValidationTestsU.pas',
+  OpenAPI3FormBodyTestsU in 'OpenAPI3FormBodyTestsU.pas',
   MVCFramework.Validation in '..\..\..\sources\MVCFramework.Validation.pas',
   MVCFramework.ValidationEngine in '..\..\..\sources\MVCFramework.ValidationEngine.pas',
   MVCFramework.Validators in '..\..\..\sources\MVCFramework.Validators.pas',

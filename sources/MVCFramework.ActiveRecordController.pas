@@ -51,6 +51,12 @@ type
   protected
     function GetMaxRecordCount: Integer;
     function CheckAuthorization(aClass: TMVCActiveRecordClass; aAction: TMVCActiveRecordAction): Boolean; virtual;
+    // An entity processor runs before the controller's own checks: ask the
+    // authorization function first, so a processor that handles the request
+    // cannot bypass it. False = the 403 has been rendered. aAuthorized = the
+    // function ran and allowed it, so the action must not ask it again.
+    function AuthorizeBeforeProcessor(const entityname: string; aAction: TMVCActiveRecordAction;
+      const aDeniedVerb: string; out aAuthorized: Boolean): Boolean;
   public
     constructor Create(
       const aAuthorization: TMVCActiveRecordAuthFunc = nil;
@@ -201,12 +207,16 @@ var
   lMapping: TMVCFieldsMapping;
   lProcessor: IMVCEntityProcessor;
   lHandled: Boolean;
+  lAuthorized: Boolean;
   lARResp: TMVCActiveRecordList;
   lStrDict : TMVCStringDictionary;
 begin
+  lAuthorized := False;
   lProcessor := nil;
   if ActiveRecordMappingRegistry.FindProcessorByURLSegment(entityname, lProcessor) then
   begin
+    if not AuthorizeBeforeProcessor(entityname, TMVCActiveRecordAction.Retrieve, 'read', lAuthorized) then
+      Exit;
     lHandled := False;
     lProcessor.GetEntities(Context, self, entityname, lHandled);
     if lHandled then
@@ -219,7 +229,7 @@ begin
   begin
     raise EMVCException.CreateFmt('Cannot find entity nor processor for entity "%s"', [entityname]);
   end;
-  if not CheckAuthorization(lARClassRef, TMVCActiveRecordAction.Retrieve) then
+  if not (lAuthorized or CheckAuthorization(lARClassRef, TMVCActiveRecordAction.Retrieve)) then
   begin
     Render(TMVCErrorResponse.Create(HTTP_STATUS.Forbidden, 'Cannot read ' + entityname));
     Exit;
@@ -307,11 +317,15 @@ var
   lARClass: TMVCActiveRecordClass;
   lProcessor: IMVCEntityProcessor;
   lHandled: Boolean;
+  lAuthorized: Boolean;
   lResponse: IMVCResponse;
 begin
+  lAuthorized := False;
   lProcessor := nil;
   if ActiveRecordMappingRegistry.FindProcessorByURLSegment(entityname, lProcessor) then
   begin
+    if not AuthorizeBeforeProcessor(entityname, TMVCActiveRecordAction.Retrieve, 'read', lAuthorized) then
+      Exit;
     lHandled := False;
     lProcessor.GetEntity(Context, self, entityname, id, lHandled);
     if lHandled then
@@ -326,7 +340,7 @@ begin
   end;
   lAR := lARClass.Create;
   try
-    if not CheckAuthorization(TMVCActiveRecordClass(lAR.ClassType), TMVCActiveRecordAction.Retrieve) then
+    if not (lAuthorized or CheckAuthorization(TMVCActiveRecordClass(lAR.ClassType), TMVCActiveRecordAction.Retrieve)) then
     begin
       Render(TMVCErrorResponse.Create(HTTP_STATUS.Forbidden, 'Cannot read ' + entityname));
       Exit;
@@ -384,6 +398,22 @@ begin
   end;
 end;
 
+function TMVCActiveRecordController.AuthorizeBeforeProcessor(const entityname: string;
+  aAction: TMVCActiveRecordAction; const aDeniedVerb: string; out aAuthorized: Boolean): Boolean;
+var
+  lARClass: TMVCActiveRecordClass;
+begin
+  aAuthorized := False;
+  // a segment served only by a processor has no class to authorize: the processor
+  // must check access itself
+  if not ActiveRecordMappingRegistry.FindEntityClassByURLSegment(entityname, lARClass) then
+    Exit(True);
+  Result := CheckAuthorization(lARClass, aAction);
+  aAuthorized := Result;
+  if not Result then
+    Render(TMVCErrorResponse.Create(HTTP_STATUS.Forbidden, 'Cannot ' + aDeniedVerb + ' ' + entityname));
+end;
+
 constructor TMVCActiveRecordController.Create(
   const aAuthorization: TMVCActiveRecordAuthFunc;
   const aURLSegment: String);
@@ -399,10 +429,14 @@ var
   lARClass: TMVCActiveRecordClass;
   lProcessor: IMVCEntityProcessor;
   lHandled: Boolean;
+  lAuthorized: Boolean;
 begin
+  lAuthorized := False;
   lProcessor := nil;
   if ActiveRecordMappingRegistry.FindProcessorByURLSegment(entityname, lProcessor) then
   begin
+    if not AuthorizeBeforeProcessor(entityname, TMVCActiveRecordAction.Create, 'create', lAuthorized) then
+      Exit;
     lHandled := False;
     lProcessor.CreateEntity(Context, self, entityname, lHandled);
     if lHandled then
@@ -417,7 +451,7 @@ begin
   end;
   lAR := lARClass.Create;
   try
-    if not CheckAuthorization(TMVCActiveRecordClass(lAR.ClassType), TMVCActiveRecordAction.Create) then
+    if not (lAuthorized or CheckAuthorization(TMVCActiveRecordClass(lAR.ClassType), TMVCActiveRecordAction.Create)) then
     begin
       Render(TMVCErrorResponse.Create(HTTP_STATUS.Forbidden, 'Cannot create ' + entityname));
       Exit;
@@ -446,11 +480,15 @@ var
   lARClass: TMVCActiveRecordClass;
   lProcessor: IMVCEntityProcessor;
   lHandled: Boolean;
+  lAuthorized: Boolean;
   lPKValues: TArray<string>;
 begin
+  lAuthorized := False;
   lProcessor := nil;
   if ActiveRecordMappingRegistry.FindProcessorByURLSegment(entityname, lProcessor) then
   begin
+    if not AuthorizeBeforeProcessor(entityname, TMVCActiveRecordAction.Update, 'update', lAuthorized) then
+      Exit;
     lHandled := False;
     lProcessor.UpdateEntity(Context, self, entityname, id, lHandled);
     if lHandled then
@@ -465,7 +503,7 @@ begin
   end;
   lAR := lARClass.Create;
   try
-    if not CheckAuthorization(TMVCActiveRecordClass(lAR.ClassType), TMVCActiveRecordAction.Update) then
+    if not (lAuthorized or CheckAuthorization(TMVCActiveRecordClass(lAR.ClassType), TMVCActiveRecordAction.Update)) then
     begin
       Render(TMVCErrorResponse.Create(HTTP_STATUS.Forbidden, 'Cannot update ' + entityname));
       Exit;
@@ -498,11 +536,15 @@ var
   lARClass: TMVCActiveRecordClass;
   lProcessor: IMVCEntityProcessor;
   lHandled: Boolean;
+  lAuthorized: Boolean;
   lPKValues: TArray<string>;
 begin
+  lAuthorized := False;
   lProcessor := nil;
   if ActiveRecordMappingRegistry.FindProcessorByURLSegment(entityname, lProcessor) then
   begin
+    if not AuthorizeBeforeProcessor(entityname, TMVCActiveRecordAction.Delete, 'delete', lAuthorized) then
+      Exit;
     lHandled := False;
     lProcessor.DeleteEntity(Context, self, entityname, id, lHandled);
     if lHandled then
@@ -517,8 +559,8 @@ begin
   end;
   lAR := lARClass.Create;
   try
-    if not CheckAuthorization(TMVCActiveRecordClass(lAR.ClassType),
-      TMVCActiveRecordAction.Delete) then
+    if not (lAuthorized or CheckAuthorization(TMVCActiveRecordClass(lAR.ClassType),
+      TMVCActiveRecordAction.Delete)) then
     begin
       Render(TMVCErrorResponse.Create(HTTP_STATUS.Forbidden, 'Cannot delete ' + entityname));
       Exit;

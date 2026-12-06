@@ -2489,7 +2489,7 @@ begin
 
   if FID.IsEmpty then
   begin
-    Result.Values[JSONRPC_ID] := jdtNone;
+    Result.O[JSONRPC_ID] := nil; // written as "id": null, as JSON-RPC 2.0 requires when the id is unknown
   end
   else if FID.IsType<string> then
   begin

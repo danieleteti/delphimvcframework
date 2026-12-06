@@ -994,7 +994,9 @@ begin
 
       // Only validate 2xx responses; redirects/errors don't carry a stable
       // representation worth caching.
-      if (AContext.Response.StatusCode < 200) or (AContext.Response.StatusCode >= 300) then
+      // a 206 carries a slice: a digest of it is not the entity's ETag and would break If-Range
+      if (AContext.Response.StatusCode < 200) or (AContext.Response.StatusCode >= 300) or
+        (AContext.Response.StatusCode = HTTP_STATUS.PartialContent) then
         Exit;
 
       lContentStream := AContext.Response.ContentStream;
@@ -1905,7 +1907,7 @@ begin
   // initializes fHeaders to nil and the engine's render path does not
   // lazy-instantiate it, so writing via .Headers AVs.
   AContext.Response.SetCustomHeader('WWW-Authenticate',
-    'Basic realm=' + QuotedStr(ARealm));
+    'Basic realm="' + ARealm.Replace(#13, '').Replace(#10, '').Replace('\', '\\').Replace('"', '\"') + '"'); // RFC 7617: a quoted-string
   Result := Status(http_status.Unauthorized);
 end;
 

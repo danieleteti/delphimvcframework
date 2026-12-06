@@ -73,6 +73,10 @@ type
     fCurrentLineBreakLength: Integer;
     fExprEvaluator: TExprEvaluator;
     fEnvDict: TMVCDotEnvDictionary;
+    // keys whose value was quoted: text inside $[...], never coerced to a number
+    fQuotedKeys: TDictionary<string, Boolean>;
+    fOwnsQuotedKeys: Boolean;
+    fLastValueQuoted: Boolean;
     function IsPartOfLineBreak(const aChar: Char): Boolean;
     function MatchIdentifier(out Value: String): Boolean;
     function MatchKey(out Token: String): Boolean;
@@ -88,11 +92,14 @@ type
     function DetectLineBreakStyle(Code: String): TLineBreakStyle;
     procedure MatchInLineComment;
     function EvaluateExpression(const Expr: string): string;
-    function MatchExpression(out Value: string): Boolean;
+    function MatchExpression(out Value: string; const AMultiLine: Boolean): Boolean;
   public
     constructor Create; virtual;
     destructor Destroy; override;
-    procedure Parse(const EnvDictionay: TMVCDotEnvDictionary; const DotEnvCode: String);
+    procedure Parse(const EnvDictionay: TMVCDotEnvDictionary; const DotEnvCode: String); overload;
+    // QuotedKeys carries the quoted keys across the files of one TMVCDotEnv
+    procedure Parse(const EnvDictionay: TMVCDotEnvDictionary; const DotEnvCode: String;
+      const QuotedKeys: TDictionary<string, Boolean>); overload;
   end;
 
 implementation
@@ -148,6 +155,8 @@ end;
 
 destructor TMVCDotEnvParser.Destroy;
 begin
+  if fOwnsQuotedKeys then
+    fQuotedKeys.Free;
   fExprEvaluator.Free;
   inherited;
 end;
@@ -213,6 +222,12 @@ begin
 end;
 
 procedure TMVCDotEnvParser.Parse(const EnvDictionay: TMVCDotEnvDictionary; const DotEnvCode: String);
+begin
+  Parse(EnvDictionay, DotEnvCode, nil);
+end;
+
+procedure TMVCDotEnvParser.Parse(const EnvDictionay: TMVCDotEnvDictionary; const DotEnvCode: String;
+  const QuotedKeys: TDictionary<string, Boolean>);
 var
   lKey: string;
   lValue: string;
@@ -221,6 +236,13 @@ begin
   fCode := DotEnvCode;
   fCodeLength := Length(fCode);
   fEnvDict := EnvDictionay;
+  if fOwnsQuotedKeys then
+    FreeAndNil(fQuotedKeys);
+  fOwnsQuotedKeys := QuotedKeys = nil;
+  if fOwnsQuotedKeys then
+    fQuotedKeys := TDictionary<string, Boolean>.Create
+  else
+    fQuotedKeys := QuotedKeys;
   lLineBreakStyle := DetectLineBreakStyle(fCode);
   fCurrentLineBreak := String(LINE_BREAKS[lLineBreakStyle]);
   fCurrentLineBreakLength := Length(fCurrentLineBreak);
@@ -247,6 +269,10 @@ begin
       EatSpaces;
       MatchValue(lValue);
       EnvDictionay.AddOrSetValue(lKey, lValue);
+      if fLastValueQuoted then
+        fQuotedKeys.AddOrSetValue(lKey, True)
+      else
+        fQuotedKeys.Remove(lKey);
       EatSpaces;
       MatchInLineComment;
       Inc(fCurLine);
@@ -331,17 +357,6 @@ begin
 end;
 
 function TMVCDotEnvParser.MatchString(out Value: String): Boolean;
-  procedure MatchUpToCharacterSingleLine(out Value: String; const Delimiter1: Char);
-  begin
-    while (fIndex < fCodeLength)
-        and (fCode.Chars[fIndex] <> Delimiter1)
-        and (not CharInSet(fCode.Chars[fIndex], [#13, #10])) do
-    begin
-      Check(fCode.Chars[fIndex] <> #0, 'Unexpected end of file');
-      Value := Value + fCode.Chars[fIndex];
-      NextChar;
-    end;
-  end;
   procedure MatchUpToCharacterMultiLine(out Value: String; const Delimiter1: Char);
   begin
     while (fCurrChar <> Delimiter1) do
@@ -367,9 +382,13 @@ function TMVCDotEnvParser.MatchString(out Value: String): Boolean;
     end;
   end;
 
+var
+  lExpr: String;
+  lLiteralFrom: Integer;
 begin
   Value := '';
   EatSpaces;
+  fLastValueQuoted := CharInSet(fCurrChar, ['"', '''']);
   if MatchSymbol('"') then
   begin
     MatchUpToCharacterMultiLine(Value, '"');
@@ -386,24 +405,32 @@ begin
   end
   else
   begin
-    MatchUpToCharacterSingleLine(Value, '#');
-    Value := Value.Trim;
+    // Unquoted: $[...] is evaluated wherever it appears; quoted values keep it literal
+    lLiteralFrom := 0;
+    while not CharInSet(fCurrChar, [#0, #13, #10, '#']) do
+    begin
+      // an expression that starts the value may span lines, as it always could;
+      // an inline one must close on its own line
+      if (fCurrChar = '$') and (PeekNextChar = '[') and MatchExpression(lExpr, Value.IsEmpty) then
+      begin
+        Value := Value + lExpr;
+        lLiteralFrom := Value.Length;
+      end
+      else
+      begin
+        Value := Value + fCurrChar;
+        NextChar;
+      end;
+    end;
+    // trim the trailing literal text only, never an expression result
+    Value := Value.Substring(0, lLiteralFrom) + Value.Substring(lLiteralFrom).TrimRight;
   end;
   Result := not Value.IsEmpty;
 end;
 
 function TMVCDotEnvParser.MatchValue(out Token: String): Boolean;
 begin
-  // First try to match an expression
-  if MatchExpression(Token) then
-  begin
-    Result := True;
-  end
-  else
-  begin
-    // If not an expression, use standard string matching
-    Result := MatchString(Token);
-  end;
+  Result := MatchString(Token);
 end;
 
 function TMVCDotEnvParser.NextChar: Char;
@@ -422,16 +449,38 @@ begin
 end;
 
 function TMVCDotEnvParser.EvaluateExpression(const Expr: string): string;
+  function AsExprValue(const Value: string): Variant;
+  var
+    lInt: Int64;
+    lFloat: Double;
+  begin
+    Result := Value;
+    if Value.IsEmpty or not CharInSet(Value.Chars[0], ['0'..'9', '-']) then
+      Exit;
+    if TryStrToInt64(Value, lInt) then
+      Result := lInt
+    else if TryStrToFloat(Value, lFloat, TFormatSettings.Invariant) then
+      Result := lFloat
+    else
+      Exit;
+    // A number only if it reads back identically: '01234', '1.10', '0x1F', '1e3' stay text
+    if fExprEvaluator.VariantToString(Result) <> Value then
+      Result := Value;
+  end;
 var
   lResult: Variant;
   lKey: string;
 begin
-  // Set all current environment variables as expression variables
+  // Set all current environment variables as expression variables,
+  // numbers as numbers so that PORT + 1000 adds instead of concatenating
   if Assigned(fEnvDict) then
   begin
     for lKey in fEnvDict.Keys do
     begin
-      fExprEvaluator.SetVar(lKey, fEnvDict[lKey]);
+      if fQuotedKeys.ContainsKey(lKey) then
+        fExprEvaluator.SetVar(lKey, fEnvDict[lKey])
+      else
+        fExprEvaluator.SetVar(lKey, AsExprValue(fEnvDict[lKey]));
     end;
   end;
 
@@ -442,13 +491,15 @@ begin
   except
     on E: Exception do
     begin
+      // no expression text in the message: an unquoted secret containing "$[" would end up in the log
       raise EMVCDotEnvParser
-          .CreateFmt('Expression evaluation error in "%s": %s at line %d', [Expr, E.Message, fCurLine]);
+          .CreateFmt('Expression evaluation error at line %d: %s (quote the value to keep "$[" as text)',
+          [fCurLine, E.Message]);
     end;
   end;
 end;
 
-function TMVCDotEnvParser.MatchExpression(out Value: string): Boolean;
+function TMVCDotEnvParser.MatchExpression(out Value: string; const AMultiLine: Boolean): Boolean;
 var
   lExpr: string;
   lStartPos: Integer;
@@ -470,22 +521,26 @@ begin
   lStartPos := fIndex;
   lExpr := '';
 
-  // Find closing bracket
-  while (fCurrChar <> ']') and (fCurrChar <> #0) do
+  // Find closing bracket (on the same line unless AMultiLine): without it the text is not an expression
+  while not CharInSet(fCurrChar, [']', #0]) do
   begin
+    if (not AMultiLine) and CharInSet(fCurrChar, [#13, #10]) then
+      Break;
     lExpr := lExpr + fCurrChar;
     NextChar;
   end;
 
   if fCurrChar <> ']' then
   begin
-    fIndex := lStartPos - 2; // Backtrack past both $ and [
-    NextChar;
+    fIndex := lStartPos - 2; // Backtrack to the '$': the text is taken literally
+    fCurrChar := fCode.Chars[fIndex];
     Exit(False);
   end;
 
   // Consume closing bracket
   NextChar;
+  // keep error messages pointing at the right line after a multi-line expression
+  Inc(fCurLine, lExpr.CountChar(#10));
 
   if lExpr.Trim.IsEmpty then
   begin

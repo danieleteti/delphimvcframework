@@ -374,7 +374,7 @@ begin
     LFieldPath := BuildFieldPath(LPropInfo.Name);
     for LValidator in LPropInfo.Validators do
     begin
-      if not LValidator.Validate(LValue, AObject) then
+      if not LValidator.Validate(ValueForValidator(LValidator, LValue), AObject) then
         AddError(LFieldPath, LValidator.GetErrorMessage);
     end;
   end;
@@ -500,7 +500,7 @@ begin
       if LAttr is TMVCValidatorBase then
       begin
         LValidator := TMVCValidatorBase(LAttr);
-        if not LValidator.Validate(LField.GetValue(ARecordAddr), nil) then
+        if not LValidator.Validate(ValueForValidator(LValidator, LField.GetValue(ARecordAddr)), nil) then
         begin
           if LErrors = nil then
             LErrors := TDictionary<string, string>.Create;

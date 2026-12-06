@@ -87,6 +87,8 @@ type
     [Test]
     procedure FileAuditLog_RecordsBlockAndUnblock;
     [Test]
+    procedure Shutdown_FlushesAndStopsTheWriter;
+    [Test]
     procedure FileAuditLog_RecordsDeniedRequest;
     [Test]
     procedure FileAuditLog_Retention_PurgesOldLines;
@@ -425,6 +427,35 @@ begin
     Assert.AreEqual(6, Integer(Length(lLines[3].Split([#9]))), 'tabs and line breaks in the reason are flattened');
     Assert.AreEqual('block|10.1.2.4|manual', string.Join('|', Copy(lLines[3].Split([#9]), 1, 3)));
     Assert.AreEqual('unblock|10.1.2.4|manual', string.Join('|', Copy(lLines[4].Split([#9]), 1, 3)));
+  finally
+    lGuard := nil;
+    if TFile.Exists(lFile) then
+      TFile.Delete(lFile);
+  end;
+end;
+
+procedure TAPIGuardFilterTests.Shutdown_FlushesAndStopsTheWriter;
+var
+  lFile: string;
+  lObj: TMVCAPIGuard;
+  lGuard: IMVCAPIGuard;
+begin
+  lFile := TPath.Combine(TPath.GetTempPath, TPath.GetGUIDFileName + '.txt');
+  try
+    lObj := TMVCAPIGuard.Create;
+    lGuard := lObj;
+    lGuard.AuditLog := TMVCAPIGuardFileAuditLog.Create(lFile);
+    lGuard.BlockIP('10.9.9.9', 'before shutdown');
+    // what a library calls before it is unloaded: the queue is written now, not by the destructor
+    lObj.Shutdown;
+    Assert.AreEqual(2, Integer(Length(TFile.ReadAllLines(lFile, TEncoding.UTF8))), 'header + the block event');
+    lObj.Shutdown; // idempotent
+    // the guard still answers; only its audit log is no longer written
+    Assert.IsTrue(lGuard.IsBlocked('10.9.9.9'));
+    lGuard.BlockIP('10.9.9.8', 'after shutdown');
+    Assert.IsTrue(lGuard.IsBlocked('10.9.9.8'));
+    lGuard := nil; // the destructor after Shutdown must not wait for anything
+    Assert.AreEqual(2, Integer(Length(TFile.ReadAllLines(lFile, TEncoding.UTF8))));
   finally
     lGuard := nil;
     if TFile.Exists(lFile) then

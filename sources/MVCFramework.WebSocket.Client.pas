@@ -380,9 +380,8 @@ begin
   // Validate accept key
   Result := SameText(AcceptKey, ExpectedAccept);
 
-  // Clear input buffer after successful handshake
-  if Result then
-    FTCPClient.IOHandler.InputBuffer.Clear;
+  // No InputBuffer.Clear here: ReadLn stopped at the blank line, so whatever is
+  // buffered is the first frames the server sent right after the 101 (a welcome).
 end;
 
 procedure TMVCWebSocketClient.Connect;

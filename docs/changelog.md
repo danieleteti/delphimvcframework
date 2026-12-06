@@ -1261,6 +1261,20 @@ raise on UniDAC). Then build every project and list the changed files.
   `CallbackURL`, the filter answers 503 with a short plain text instead of a 500; `TMVCOIDCOptions.OnProviderError`
   (`SetOnProviderError` on the middleware) replaces that answer. A rejected code (4xx) is still a failed login, not a
   provider error. Contributed by Bastian (PR #937): thank you, Bastian.
+- **`PBKDF2` on the RTL's HMAC (`MVCFramework.Crypt.Utils`).** A new overload,
+  `PBKDF2(Password, Salt, IterationsCount, KeyLengthInBytes, AHash: TMVCPBKDF2Hash)` with
+  `pbhSHA1`, `pbhSHA256` and `pbhSHA512`, computes the key with `System.Hash`: no OpenSSL and no
+  `MVCCryptInit`; the HMAC key states are computed once per call instead of once per iteration.
+  Keep `KeyLengthInBytes` within the hash size (20, 32, 64): a longer key doubles the defender's
+  cost and not the attacker's. The Indy overload stays for existing code and stored hashes; its SHA-2 PRFs
+  need OpenSSL 1.0.2, end of life since 2019. For SHA-1 the two overloads give the same bytes.
+  Checked against the RFC 6070 vectors and published PBKDF2-HMAC-SHA256/SHA512 vectors. With an
+  empty password the Indy overload is not repeatable (Indy's `TIdHMAC` replaces an empty key with a
+  random one, so the hash can never be verified); the new overload uses the empty key RFC 2104
+  defines.
+- **`RandomBytes(Count)` (`MVCFramework.Crypt.Utils`)**: bytes from the operating system's
+  cryptographic generator (`BCryptGenRandom` on Windows, `/dev/urandom` elsewhere), for salts,
+  tokens and keys. `System.Random` is a predictable sequence and must not be used for them.
 
 ### Changed
 
@@ -1348,6 +1362,14 @@ raise on UniDAC). Then build every project and list the changed files.
   field-documentation attributes live in `MVCFramework.Swagger.Commons` as
   `MVCSwagFormat`, `MVCSwagMaxLength`, `MVCSwagMinimum`, `MVCSwagMaximum`
   and `MVCSwagPattern`, alongside the other `MVCSwag*` attributes.
+- **OIDC bundle: one flow for both filters.** `OIDCAuthenticationBundle` built two
+  authentication flows, one for the login filter and one for the endpoint filter, so the
+  provider's discovery document was cached twice and every startup log line was written twice.
+  It builds one now. The flow no longer logs "ID token signature verification not configured"
+  when it is created: that line came before `JWKSProvider` was applied, so it was written also
+  when a provider was configured. Without a provider each sign-in still logs the warning.
+- **Wizard: MCP options require mcp-server-delphi 0.11.0.** The generated code, the notice under
+  the MCP options and the version check now ask for 0.11.0 or later (was 0.9.0).
 
 ### Security
 
@@ -1642,6 +1664,18 @@ the same socket.
     DEBUG build keeps the detail on the page.
   - `ConnectionDefName "x" not found in config file "..."` carried the absolute
     path of the FireDAC definitions file; it now carries the file name.
+
+**Authorization**
+
+- **`TMVCActiveRecordController`: the authorization function now runs before an entity
+  processor.** A processor registered for an entity handled the request before the controller
+  asked the authorization function, so for that entity the function was never called and every
+  verb was allowed. The function is now asked first, and a denied action answers 403 also when a
+  processor is registered. Behaviour change: an application whose authorization function denies
+  an action that a processor used to serve (for example `samples/activerecord_restful_crud`
+  behind an authorization function) now gets 403. The function runs once per request, also when
+  the processor declines and the controller serves the request. A URL segment served only by a
+  processor, with no entity class behind it, is unchanged: that processor must check access itself.
 
 ### Deprecated
 
@@ -2010,6 +2044,10 @@ the same socket.
   `Controller = nil` as before). As a result, an `ESqidsException` raised in a filter answers 400 there too, and an
   `EMVCSessionExpiredException` stops the session when there is one (also in the dispatcher: without a session
   factory it no longer turns into a configuration error).
+  **Behaviour change for filters that wrap `ANext()`:** the exception is answered where it is raised,
+  so an outer HTTP filter no longer sees it; `ANext()` returns normally with the error response
+  already set. A filter that commits a transaction after `ANext()` and rolls it back in an `except`
+  must now decide on `AContext.Response.StatusCode` instead.
 
 - **Swagger: `JWTAuthenticationBundle` is documented as the JWT middleware is (issue #932).** `SwaggerHTTPFilter`
   and `TMVCSwaggerMiddleware` looked for the deprecated `TMVCJWTAuthenticationMiddleware` only: after the move to
@@ -2272,8 +2310,130 @@ the same socket.
   session id could arrive at an application that has no session support; `TWebContext.SessionStarted` then raised
   `EMVCConfigException`. Without a session factory no session can have been started: it answers False. Fix by Bastian
   (PR #936): thank you, Bastian.
+- **Validation of `NullableXxx` properties.** The validation engine passed the Nullable record
+  itself to the validators, and `MVCRange`, `MVCMaxLength`, `MVCEmail` and the other value
+  validators accept any value they do not recognise: a `NullableUInt16` with
+  `[MVCRange(1000, 2100)]` holding 50 was valid, and the Minimal API stored it with a 201. The
+  validators now receive the value inside the Nullable; a null Nullable is "nothing to check" for
+  them. `MVCRequired` keeps receiving the record (a validator says so by overriding
+  `ReceivesNullableAsRecord`) and now really fails on a null Nullable: its `HasValue` lookup
+  through RTTI found nothing, so it always passed. The cross-field validators (`MVCCompareField`,
+  `MVCRequiredIf`, ...) compare the value inside a Nullable other field too. Applies to objects and
+  to Minimal API records and to `TMVCActiveRecord` storage validation, which now follows the same
+  rule (a `NullableString` holding `''` with `[MVCRequired]` was valid for the engine and refused
+  by `Insert`). A custom validator that inspected the Nullable record itself now receives the value
+  inside it, unless it overrides `ReceivesNullableAsRecord` to return `True`. The fields of each
+  Nullable type are looked up once (`UnwrapNullableValue` in `MVCFramework.Validation`): no RTTI
+  lookup, and no RTTI lock, per validated value.
+- **OpenAPI 3.1 (native emitter): form and upload bodies.** A `TMVCFormFile` argument
+  (`MapPost<TMVCFormFile>`) was published as an `application/json` body with a `TMVCFormFile`
+  schema; it is a `multipart/form-data` body with a binary `file` property now. Record fields
+  with `[MVCFromContentField('x')]` were published as query parameters named after the field; they
+  are properties `x` of an `application/x-www-form-urlencoded` body, or of a `multipart/form-data`
+  body when the record also has `TMVCFormFile` fields (published as binary properties, named as
+  the binder names them). Controller actions with `[MVCFromContentField]` parameters get the same
+  form body instead of query parameters.
+- **`OKResponse` ignored a type serializer registered on the engine's JSON serializer.** A
+  serializer registered with `Engine.Serializer('application/json').RegisterTypeSerializer(...)`
+  after the engine was created was not used by the streaming path of `OKResponse`; the response is
+  now written by the serializer whenever a type serializer was registered on it.
+- **Indy Direct: `Response.ContentLength` was -1 until the headers were written**, so the size
+  column of the Analytics log was -1 on every request. It is the length of the body that is there,
+  as on HTTP.sys.
+- **A request body that is not valid in its declared charset answers 400**, not a 500 with
+  `EEncodingError` (for instance Latin-1 bytes sent as `charset=utf-8`).
+- **WebSocket server: one dead group member no longer stops `SendToGroup`**, which now logs the
+  error and goes on with the others, as `BroadcastText` does. An `OnClientDisconnect` handler that
+  raised (often by writing to the closed socket) left the client in the list, and the next send to
+  it was an access violation; the exception is logged and the client is removed.
+- **WebSocket client: frames sent right after the 101 were discarded.** The client cleared its
+  input buffer after the handshake, losing a message the server sends on connect (a welcome); it
+  is delivered now.
+- **Wizard: the hint of the "New REST controller" dialog was clipped.** The word-wrapped labels
+  of the wizard dialogs are now as tall as their text.
+- **Samples:** `minimal_api` publishes its OpenAPI document through `OpenAPIHTTPFilter` instead of
+  the deprecated `TMVCOpenAPI3Middleware`; `middleware_oidc`, `middleware_oidc_docker` and
+  `middleware_oidc_jwks` use `OIDCAuthenticationBundle` instead of the deprecated OIDC middleware
+  (`middleware_oidc_docker` also `ActiveRecordHTTPFilter`, registered before the bundle because
+  the sign-in callback reads the users table). `docs/minimal_api_guide.md` named web entry points
+  that do not exist (`WebRoot`, `WebPrefix`): they are `Root.AsWeb` and `Prefix(...).AsWeb`.
+- **An exception raised in an HTTP filter is answered where it was raised.** It used to unwind
+  through the filters around it, so these filters saw neither the exception nor the real status:
+  `TraceHTTPFilter` logged a failed login as 200, and the bruteforce rule of
+  `APIGuardHTTPFilter` did not count it. Now they see the status the client gets: the trace logs
+  the 401, and failed logins count for the API guard.
+- **The 501 for a streamed response on WebBroker named only `TMVCStreamedDataSet`.** It now
+  names `StreamItems`, `StreamEach` and `StreamDataSet`.
+- **`ETagHTTPFilter` no longer sets an ETag on a `206`.** A digest of a slice is not the entity's
+  ETag, and a client that sent it back in `If-Range` (RFC 9110 13.1.5) got the wrong answer.
+- **Basic authentication: the `realm` of `WWW-Authenticate` is a quoted-string (RFC 7617).**
+  It was written in single quotes (`Basic realm='x'`). It is now `Basic realm="x"`, with `\` and
+  `"` escaped, in `BasicAuthEndpointFilter` (and `BasicAuthenticationBundle`) and in the deprecated middleware.
+- **JSON-RPC: an error to a request whose id cannot be read carries `"id": null`**, as JSON-RPC
+  2.0 requires.
+- **`BytesToHexString(TIdBytes)` appended to its previous result** in a loop, because `Result` was
+  never cleared. It starts empty now.
+- **OpenAPI 3.1 (native emitter), controllers: the document did not validate.**
+  - Overloaded actions got the same `operationId`. A repeated id, explicit ones included, now
+    gets `_2`, `_3`... in the whole document.
+  - `MVCSwagSummary` was ignored. It now gives the tags (`USE_DEFAULT_SUMMARY_TAGS` included),
+    the summary, the explicit `operationId` and `deprecated`. `{singularmodel}`/`{pluralmodel}`
+    come from `MVCSWAGDefaultModel`, as in the Swagger 2 document.
+  - The `MVCSwagParam` description of a parameter that is also in the signature was lost, and
+    `MVCSwagParam` added a duplicate of a query parameter. It now documents the parameter already
+    there. The body description is emitted too.
+  - `SWAGUseDefaultControllerModel` was a dangling `$ref`. It is now the controller's
+    `MVCSWAGDefaultModel`, in `MVCSwagResponses` and in an `MVCSwagParam(plBody)`. A generic
+    controller without the default attributes (`TMVCActiveRecordController`) no longer breaks the
+    document: its operations get no tags, an "any value" schema and their automatic operationId.
+  - `MVCSwagParam(plBody)` now honours a record model given by name, a JSON schema and `ptArray`
+    (an array of the model).
+  - `TList<T>`/`TObjectList<T>` are written as an array of `T`, not as an object with
+    `ownsobjects`/`capacity`/`list`. A bare `TObject` (`TMVCErrorResponse.data`) is an empty schema
+    (any value). It is no longer an empty `TObject` component.
+- **dotEnv**: a key whose value reads as a number (`8080`, `-5`, `1.5`) is now a number inside
+  `$[...]`, so `PORT + 1000` gives `9080` instead of `"80801000"`. Values that would not read back
+  identically (`01234`, `1.10`, `0x1F`, `1e3`) stay text.
+- **dotEnv**: `$[...]` is evaluated anywhere in an unquoted value
+  (`FULL_API_URL=${HOST}:$[API_PORT]/api/v$[VERSION]`). Before, it only worked at the start of the
+  value, and text after it was a parse error. In quoted values `$[` stays literal. An expression
+  that starts the value may still span lines; an inline one must close on its own line, otherwise
+  its `$[` is plain text. **Behaviour change:** an unquoted value that contains `$[...]` as text
+  (a password, a regex) is now evaluated: quote it to keep it as it is. The error raised by a
+  failing expression names the line, not the expression text, so a secret does not end up in the
+  log. A quoted value is text inside `$[...]` even when it reads as a number: with `YEAR="2026"`
+  and `MONTH="12"`, `$[YEAR + MONTH]` gives `202612`.
+- **ExprEvaluator**: numbers in text are read and written with a dot decimal whatever the machine
+  locale: comparisons, `- * / MOD DIV`, `ToFloat`/`ToInteger` and the string functions. Before, on
+  a comma-decimal locale, `"1.5" * 2` gave `30`. Numeric text against a number compares as a
+  number; non-numeric text against a number answers `=`/`<>` (they differ) and raises on
+  `< <= > >=`, as it raised before, so a template condition fed with bad input fails instead of
+  becoming true.
+- **Swagger/OpenAPI**: on an operation whose `MVCProduces` is not JSON (e.g. `image/png`), responses
+  with a model are documented under `application/json`. The 2xx of a `TStream` action is documented
+  as a binary string under the produced type.
+- **Indy Direct**: a `HEAD` response now carries the `Content-Length` of the matching `GET` instead
+  of `0` (RFC 9110 8.6). WebBroker still sends `0`: the Indy bridge resets the length before writing.
+- **IDE wizard**: the API Guard and the rate-limit storage are created once per process instead of
+  once per engine. Under WebBroker (ISAPI, Apache, Windows service, FastCGI, console WebBroker) each
+  web module had its own guard and counter: a blocked IP went through the other modules, and a
+  10-request limit was multiplied by the number of web modules. They are created by the first engine
+  (`EnsureProcessState`, after `Boot` has loaded `.env` and the logger) and released by
+  `ReleaseProcessState`, which a generated ISAPI library calls from `TerminateExtension`. The
+  generated Minimal API project configures the rate limit through `TMVCRateLimitOptions`, so its
+  responses now carry the `X-RateLimit-*` headers and a 429 has a JSON body.
+- **API Guard: `TMVCAPIGuard.Shutdown`** flushes the audit queue and stops the writer thread. The
+  destructor waited for that thread, and the last engine of an ISAPI or Apache library frees the
+  guard in unit finalization, under the loader lock, where waiting for a thread to end deadlocks
+  on `FreeLibrary`. A library calls `Shutdown` before it is unloaded (the wizard's
+  `ReleaseProcessState` does); the guard keeps answering afterwards, its audit log no longer
+  written.
 
 ### Performance
+
+- WebSocket: a frame goes out in one write. The header was written one byte at a time, one
+  `send()` per byte, so with Nagle on a push could wait for the peer's delayed ACK (up to 200 ms
+  on Windows).
 
 - `RangeMediaHTTPFilter` and `FileServerBundle` send a `206` from the file: on Indy Direct
   and WebBroker the slice (up to 8 MB) is read as it is sent, no longer copied into memory

@@ -1311,6 +1311,10 @@ type
     // renderer's fast paths write JSON directly, without asking a serializer: they are on only while this is True,
     // so a serializer the user registered (AddSerializer or the public Serializers dictionary) always wins
     fBuiltinJSONSerializer: IMVCSerializer;
+    // the same instance as a TObject (hard cast, no lookup) and the count of its type serializers
+    // when it was created: see BuiltinJSONSerializerApplies
+    fBuiltinJSONSerializerObj: TObject;
+    fBuiltinTypeSerializersBaseline: Integer;
     fJSONSerializerIsBuiltin: Boolean;
     fMiddlewares: TList<IMVCMiddleware>;
     fControllers: TObjectList<TMVCControllerDelegate>;
@@ -2040,7 +2044,12 @@ begin
 
     try
       DoReadTotalContent; // Ensures full content is read (needed for ISAPI on Berlin+)
-      FBody := lEncoding.GetString(DoGetRawContent);
+      try
+        FBody := lEncoding.GetString(DoGetRawContent);
+      except
+        on E: EEncodingError do // bytes not valid in the declared charset: the client's fault, not the server's
+          raise EMVCException.Create(HTTP_STATUS.BadRequest, 'The request body is not valid ' + FCharset);
+      end;
     finally
       if lFreeEncoding then
       begin
@@ -2358,7 +2367,7 @@ end;
 function TMVCWebResponse.CreateChunkedWriter: IMVCChunkedResponseWriter;
 begin
   raise EMVCException.Create(HTTP_STATUS.NotImplemented,
-    'Streaming response (TMVCStreamedDataSet) requires the Indy Direct or ' +
+    'A streamed response (StreamItems, StreamEach, StreamDataSet) requires the Indy Direct or ' +
     'HTTP.sys backend; the current backend does not support chunked streaming');
 end;
 
@@ -3668,13 +3677,20 @@ begin
   end;
 end;
 
-function WrapHTTPFilter(const AFilter: TMVCHTTPFilter; const AContext: TWebContext;
-  const ANext: TMVCHTTPFilterNext): TMVCHTTPFilterNext;
+function WrapHTTPFilter(const AEngine: TMVCEngine; const AFilter: TMVCHTTPFilter;
+  const AContext: TWebContext; const ANext: TMVCHTTPFilterNext): TMVCHTTPFilterNext;
 begin
   Result :=
     procedure
     begin
-      AFilter(AContext, ANext);
+      try
+        AFilter(AContext, ANext);
+      except
+        on Ex: Exception do
+          // answered where it was raised: the filters around this one (trace, API guard, ...) then see
+          // the status the client gets, instead of an exception unwinding past them
+          AEngine.HandleDispatchException(Ex, nil, AContext);
+      end;
     end;
 end;
 
@@ -3700,7 +3716,7 @@ begin
       lResult := AEngine.DispatchRequest(AContext, AParamsTable, lStopWatch);
     end;
   for I := High(AEngine.fHTTPFilters) downto 0 do
-    lNext := WrapHTTPFilter(AEngine.fHTTPFilters[I], AContext, lNext);
+    lNext := WrapHTTPFilter(AEngine, AEngine.fHTTPFilters[I], AContext, lNext);
   lEnded := False;
   try
     lNext();
@@ -3714,9 +3730,10 @@ begin
   except
     on Ex: Exception do
     begin
-      // a filter raised, outside of the handlers of the dispatcher: answered as they answer (issue #933)
+      // last-resort net: WrapHTTPFilter already answers what a filter raises (issue #933), so this
+      // runs only when answering an exception failed, or FreeSession/AfterRouting raised above
       AEngine.HandleDispatchException(Ex, nil, AContext);
-      // raised before ANext() (e.g. a login refused): end the request as one answered by a filter
+      // the request was neither dispatched nor ended: end it as one answered by a filter
       if not (lDispatched or lEnded) then
         try
           AContext.FreeSession;
@@ -4417,6 +4434,8 @@ begin
   begin
     // assigned before Add: SerializersChanged compares what is stored with it
     fBuiltinJSONSerializer := TMVCJSONDataObjectsSerializer.Create(Config);
+    fBuiltinJSONSerializerObj := fBuiltinJSONSerializer as TObject;
+    fBuiltinTypeSerializersBaseline := TMVCAbstractSerializer(fBuiltinJSONSerializerObj).TypeSerializersChangeCount;
     FSerializers.Add(lDefaultSerializerContentType, fBuiltinJSONSerializer);
   end;
 
@@ -5073,6 +5092,12 @@ begin
   Result := False;
   // the serializer of the user always wins. Without an engine nobody can have registered one
   if (FEngine <> nil) and not FEngine.fJSONSerializerIsBuiltin then
+    Exit;
+  // a type serializer registered on the built-in instance is unknown to the streaming plan, which
+  // probes a fresh serializer: let the serializer write the response
+  if (FEngine <> nil) and (FEngine.fBuiltinJSONSerializerObj <> nil) and
+    (TMVCAbstractSerializer(FEngine.fBuiltinJSONSerializerObj).TypeSerializersChangeCount <>
+    FEngine.fBuiltinTypeSerializersBaseline) then
     Exit;
   // The type of the response, which is what the serializer lookup of the full path reads: an action may set it
   // directly, without telling the renderer. The hot path: a Boolean and a compare, no lookup, no allocation

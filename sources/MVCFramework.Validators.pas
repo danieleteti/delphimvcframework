@@ -60,6 +60,7 @@ type
   public
     constructor Create(const AMessage: string = '');
     function Validate(const AValue: TValue; const AObject: TObject): Boolean; override;
+    function ReceivesNullableAsRecord: Boolean; override;
   end;
 
   /// <summary>
@@ -1257,31 +1258,13 @@ begin
 end;
 
 function MVCRequired.Validate(const AValue: TValue; const AObject: TObject): Boolean;
-var
-  LTypeName: string;
-  LCtx: TRttiContext;
-  LType: TRttiType;
-  LHasValueProp: TRttiProperty;
 begin
-  if AValue.TypeInfo <> nil then
-  begin
-    LTypeName := string(AValue.TypeInfo.Name);
-    if LTypeName.StartsWith('Nullable', True) then
-    begin
-      LCtx := TRttiContext.Create;
-      try
-        LType := LCtx.GetType(AValue.TypeInfo);
-        LHasValueProp := LType.GetProperty('HasValue');
-        if Assigned(LHasValueProp) then
-        begin
-          Result := LHasValueProp.GetValue(AValue.GetReferenceToRawData).AsBoolean;
-          Exit;
-        end;
-      finally
-        LCtx.Free;
-      end;
-    end;
-  end;
+  // Nullable: HasValue decides (a Nullable string holding '' is a value).
+  // Nullable records publish no property RTTI, so HasValue is read through the
+  // backing fields by UnwrapNullableValue (empty TValue = null).
+  if (AValue.Kind = tkRecord) and (AValue.TypeInfo <> nil) and
+    string(AValue.TypeInfo.Name).StartsWith('Nullable', True) then
+    Exit(not UnwrapNullableValue(AValue).IsEmpty);
 
   if AValue.IsEmpty then
     Exit(False);
@@ -1296,6 +1279,11 @@ begin
   else
     Result := True;
   end;
+end;
+
+function MVCRequired.ReceivesNullableAsRecord: Boolean;
+begin
+  Result := True;
 end;
 
 { MVCNotEmpty }
@@ -3190,7 +3178,8 @@ begin
     LProp := LType.GetProperty(AFieldName);
     if LProp <> nil then
     begin
-      Result := LProp.GetValue(AObject);
+      // cross-field validators compare the value inside a NullableXxx, not the record
+      Result := UnwrapNullableValue(LProp.GetValue(AObject));
       Exit;
     end;
 
@@ -3199,7 +3188,7 @@ begin
     if LField = nil then
       LField := LType.GetField(AFieldName);
     if LField <> nil then
-      Result := LField.GetValue(AObject);
+      Result := UnwrapNullableValue(LField.GetValue(AObject));
   finally
     LContext.Free;
   end;

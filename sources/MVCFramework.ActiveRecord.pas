@@ -5208,49 +5208,12 @@ begin
   // no-op: override to collect business/cross-field errors on save.
 end;
 
-// Unwraps a Nullable<T> TValue into its underlying primitive TValue so that
-// validators that don't understand tkRecord (MVCEmail, MVCMaxLength, MVCRange,
-// ...) can inspect the real value. Null (HasValue=false) returns an empty
-// TValue so validators that treat IsEmpty as "skip" still behave correctly.
-// The NullableXxx records expose properties but not via RTTI, so we read the
-// backing fValue/fHasValue fields directly (fHasValue = '_' when set).
-function UnwrapNullableValue(const AValue: TValue): TValue;
-var
-  lCtx: TRttiContext;
-  lType: TRttiType;
-  lHasValueField, lValueField: TRttiField;
-  lTypeName: string;
-begin
-  Result := AValue;
-  if (AValue.TypeInfo = nil) or (AValue.Kind <> tkRecord) then
-    Exit;
-  lTypeName := string(AValue.TypeInfo.Name);
-  if not lTypeName.StartsWith('Nullable', True) then
-    Exit;
-  lCtx := TRttiContext.Create;
-  try
-    lType := lCtx.GetType(AValue.TypeInfo);
-    if lType = nil then
-      Exit;
-    lHasValueField := lType.GetField('fHasValue');
-    lValueField := lType.GetField('fValue');
-    if (lHasValueField = nil) or (lValueField = nil) then
-      Exit;
-    if lHasValueField.GetValue(AValue.GetReferenceToRawData).AsString = '_' then
-      Result := lValueField.GetValue(AValue.GetReferenceToRawData)
-    else
-      Result := TValue.Empty;
-  finally
-    lCtx.Free;
-  end;
-end;
-
 procedure TMVCActiveRecord.CollectFieldValidatorErrors(
   const AErrors: PMVCValidationErrors; const EntityAction: TMVCEntityAction);
 var
   lFieldValidator: TMVCFieldValidator;
   lValidator: TMVCValidatorBase;
-  lValue, lUnwrappedValue: TValue;
+  lValue: TValue;
   lFieldName: string;
 begin
   if not fTableMap.fHasValidators then
@@ -5260,13 +5223,13 @@ begin
     if (EntityAction = eaCreate) and lFieldValidator.SkipOnInsert then
       Continue;
     lValue := lFieldValidator.RttiField.GetValue(Self);
-    lUnwrappedValue := UnwrapNullableValue(lValue);
     lFieldName := lFieldValidator.RttiField.Name;
     if lFieldName.StartsWith('f') or lFieldName.StartsWith('F') then
       lFieldName := lFieldName.Substring(1);
     for lValidator in lFieldValidator.Validators do
     begin
-      if not lValidator.Validate(lUnwrappedValue, Self) then
+      // same rule as TMVCValidationEngine: MVCRequired sees the Nullable, the others its value
+      if not lValidator.Validate(ValueForValidator(lValidator, lValue), Self) then
         AErrors.Add(lFieldName, lValidator.GetErrorMessage);
     end;
   end;

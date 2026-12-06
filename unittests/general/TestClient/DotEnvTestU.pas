@@ -60,6 +60,22 @@ type
     procedure TestFeatureFlagsScenario;
     [Test]
     procedure TestDynamicConfigCascade;
+    [Test]
+    procedure TestNumericVariablesAdd;
+    [Test]
+    procedure TestInlineExpressions;
+    [Test]
+    procedure TestLeadingZeroStaysText;
+    [Test]
+    procedure TestQuotedExpressionIsLiteral;
+    [Test]
+    procedure TestMixedStringAndNumber;
+    [Test]
+    procedure TestMultiLineExpression;
+    [Test]
+    procedure TestQuotedNumberIsText;
+    [Test]
+    procedure TestExpressionErrorHidesTheExpression;
   end;
 
 implementation
@@ -374,6 +390,139 @@ begin
   Assert.AreEqual('10', GetEnvValue('WORKERS_COUNT'), 'Workers validation failed');
   Assert.AreEqual('400', GetEnvValue('MEMORY_PER_WORKER_MB'), 'Memory per worker calculation failed');
   Assert.AreEqual('postgres://prod-us-east.db.com:5432/myapp', GetEnvValue('DATABASE_URL'), 'Complex conditional database URL failed');
+end;
+
+procedure TDotEnvTest.TestNumericVariablesAdd;
+begin
+  ParseEnvFile(
+    'PORT=8080' + sLineBreak +
+    'DATABASE_PORT=$[PORT + 1000]' + sLineBreak +
+    'VIA_TOINTEGER=$[ToInteger(PORT) + 1000]' + sLineBreak +
+    'VERSION=1.5' + sLineBreak +
+    'DOUBLED=$[VERSION * 2]' + sLineBreak +
+    'TRAIL=1.10' + sLineBreak +
+    'TRAIL_DOUBLED=$[TRAIL * 2]' + sLineBreak +
+    'NEG=-5' + sLineBreak +
+    'NEG_DOUBLED=$[NEG * 2]' + sLineBreak);
+  Assert.AreEqual('9080', GetEnvValue('DATABASE_PORT'), 'A numeric variable must add, not concatenate');
+  Assert.AreEqual('9080', GetEnvValue('VIA_TOINTEGER'));
+  // dot decimal whatever the machine locale
+  Assert.AreEqual('3', GetEnvValue('DOUBLED'));
+  Assert.AreEqual('2.2', GetEnvValue('TRAIL_DOUBLED'));
+  Assert.AreEqual('-10', GetEnvValue('NEG_DOUBLED'));
+end;
+
+procedure TDotEnvTest.TestMultiLineExpression;
+begin
+  // an expression that starts the value may span lines (it always could);
+  // an inline one must close on its own line
+  ParseEnvFile(
+    'ENV=development' + sLineBreak +
+    'LOG_LEVEL=$[IF ENV = "development"' + sLineBreak +
+    '  THEN "DEBUG" ELSE "INFO"]' + sLineBreak +
+    'AFTER=1' + sLineBreak +
+    'INLINE=x$[1 + 1' + sLineBreak +
+    'LAST=2' + sLineBreak);
+  Assert.AreEqual('DEBUG', GetEnvValue('LOG_LEVEL'));
+  Assert.AreEqual('1', GetEnvValue('AFTER'));
+  Assert.AreEqual('x$[1 + 1', GetEnvValue('INLINE'));
+  Assert.AreEqual('2', GetEnvValue('LAST'));
+end;
+
+procedure TDotEnvTest.TestQuotedNumberIsText;
+begin
+  // quotes mark a value as text: inside $[...] it concatenates instead of adding
+  ParseEnvFile(
+    'YEAR="2026"' + sLineBreak +
+    'MONTH=''12''' + sLineBreak +
+    'STAMP=$[YEAR + MONTH]' + sLineBreak +
+    'Y=2026' + sLineBreak +
+    'M=12' + sLineBreak +
+    'SUM=$[Y + M]' + sLineBreak +
+    'YEAR=2027' + sLineBreak +
+    'NEXT=$[YEAR + 1]' + sLineBreak);
+  Assert.AreEqual('202612', GetEnvValue('STAMP'));
+  Assert.AreEqual('2038', GetEnvValue('SUM'));
+  Assert.AreEqual('2028', GetEnvValue('NEXT'), 'redefined without quotes: a number again');
+end;
+
+procedure TDotEnvTest.TestExpressionErrorHidesTheExpression;
+var
+  lMessage: string;
+begin
+  lMessage := '';
+  try
+    ParseEnvFile('API_KEY=ab$[cd * zz9]ef' + sLineBreak);
+  except
+    on E: Exception do
+      lMessage := E.Message;
+  end;
+  Assert.IsFalse(lMessage.IsEmpty, 'an unknown variable must raise');
+  Assert.IsFalse(lMessage.Contains('cd * zz9'), 'the expression text must not reach the message: ' + lMessage);
+end;
+
+procedure TDotEnvTest.TestInlineExpressions;
+begin
+  ParseEnvFile(
+    'PORT=8080' + sLineBreak +
+    'API_PORT=$[PORT + 3000]' + sLineBreak +
+    'VERSION=1.5' + sLineBreak +
+    'FULL_API_URL=${HOST}:$[API_PORT]/api/v$[VERSION]' + sLineBreak +
+    'WITH_SUFFIX=$[PORT]px   # trailing comment' + sLineBreak +
+    'PADDED=$["a "]' + sLineBreak +
+    'NO_CLOSE=abc$[PORT + 1' + sLineBreak +
+    'NEXT=$[1 + 1]' + sLineBreak +
+    'HEX=$FF' + sLineBreak +
+    'HASH_IN_EXPR=$[IF PORT > 0 THEN "a#b" ELSE "c"]' + sLineBreak);
+  // ${HOST} is expanded later by TMVCDotEnv, the parser leaves it as is
+  Assert.AreEqual('${HOST}:11080/api/v1.5', GetEnvValue('FULL_API_URL'));
+  Assert.AreEqual('8080px', GetEnvValue('WITH_SUFFIX'));
+  Assert.AreEqual('a ', GetEnvValue('PADDED'), 'An expression result is never trimmed');
+  Assert.AreEqual('abc$[PORT + 1', GetEnvValue('NO_CLOSE'), 'Without "]" the text is literal');
+  Assert.AreEqual('2', GetEnvValue('NEXT'), 'An unclosed $[ must not swallow the next line');
+  Assert.AreEqual('$FF', GetEnvValue('HEX'));
+  Assert.AreEqual('a#b', GetEnvValue('HASH_IN_EXPR'));
+end;
+
+procedure TDotEnvTest.TestLeadingZeroStaysText;
+begin
+  ParseEnvFile(
+    'ZIP=01234' + sLineBreak +
+    'ZIP_TAGGED=$[ZIP + "-IT"]' + sLineBreak +
+    'ZIP_IS=$[IF ZIP = "01234" THEN "same" ELSE "changed"]' + sLineBreak +
+    'TRAIL=1.10' + sLineBreak +
+    'TRAIL_TAGGED=$["v" + TRAIL]' + sLineBreak);
+  Assert.AreEqual('01234-IT', GetEnvValue('ZIP_TAGGED'), 'A leading zero keeps the value as text');
+  Assert.AreEqual('same', GetEnvValue('ZIP_IS'));
+  Assert.AreEqual('v1.10', GetEnvValue('TRAIL_TAGGED'), 'A trailing zero keeps the value as text');
+end;
+
+procedure TDotEnvTest.TestQuotedExpressionIsLiteral;
+begin
+  ParseEnvFile(
+    'PORT=8080' + sLineBreak +
+    'DQ="literal $[PORT + 1]"' + sLineBreak +
+    'SQ=''literal $[PORT + 1]''' + sLineBreak);
+  Assert.AreEqual('literal $[PORT + 1]', GetEnvValue('DQ'));
+  Assert.AreEqual('literal $[PORT + 1]', GetEnvValue('SQ'));
+end;
+
+procedure TDotEnvTest.TestMixedStringAndNumber;
+begin
+  ParseEnvFile(
+    'VERSION=1.5' + sLineBreak +
+    'TAG=$["v" + VERSION]' + sLineBreak +
+    'NAME=$["app_v" + ToString(VERSION)]' + sLineBreak +
+    'AS_FLOAT=$[ToFloat(VERSION) * 2]' + sLineBreak +
+    'IS_15=$[IF VERSION = "1.5" THEN "yes" ELSE "no"]' + sLineBreak +
+    'IS_ABC=$[IF VERSION = "abc" THEN "yes" ELSE "no"]' + sLineBreak +
+    'LITERAL=$["2.5" * 2]' + sLineBreak);
+  Assert.AreEqual('v1.5', GetEnvValue('TAG'), 'A number joined to text keeps a dot decimal');
+  Assert.AreEqual('app_v1.5', GetEnvValue('NAME'));
+  Assert.AreEqual('3', GetEnvValue('AS_FLOAT'));
+  Assert.AreEqual('yes', GetEnvValue('IS_15'), 'A number compared to numeric text compares as numbers');
+  Assert.AreEqual('no', GetEnvValue('IS_ABC'), 'A number compared to plain text compares as text');
+  Assert.AreEqual('5', GetEnvValue('LITERAL'));
 end;
 
 initialization

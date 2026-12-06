@@ -296,6 +296,7 @@
         <DCCReference Include="TestMinimalWebApiU.pas"/>
         <DCCReference Include="..\TestServer\SerializerPrecedenceSupportU.pas"/>
         <DCCReference Include="SerializerPrecedenceTestsU.pas"/>
+        <DCCReference Include="OpenAPI3FormBodyTestsU.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

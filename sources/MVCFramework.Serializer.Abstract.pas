@@ -44,6 +44,7 @@ type
   private
     FRttiContext: TRttiContext;
     FTypeSerializers: TDictionary<PTypeInfo, IMVCTypeSerializer>;
+    FTypeSerializersChangeCount: Integer;
   protected
     FConfig: TMVCConfig;
     function GetRttiContext: TRttiContext;
@@ -58,6 +59,9 @@ type
     function GetTypeSerializers: TDictionary<PTypeInfo, IMVCTypeSerializer>;
     procedure RegisterTypeSerializer(const ATypeInfo: PTypeInfo; AInstance: IMVCTypeSerializer);
     function TypeSerializerExists(const ATypeInfo: PTypeInfo): Boolean;
+    // incremented by every RegisterTypeSerializer: the engine compares it to know whether a type
+    // serializer was registered on its built-in JSON serializer after creating it
+    property TypeSerializersChangeCount: Integer read FTypeSerializersChangeCount;
     function GetObjectTypeOfGenericList(const ATypeInfo: PTypeInfo; out ARttiType: TRttiType): Boolean; overload;
     function GetObjectTypeOfGenericList(const ATypeInfo: PTypeInfo): TClass; overload;
     constructor Create(const Config: TMVCConfig); overload;
@@ -360,6 +364,7 @@ begin
   {$ENDIF}
 
   FTypeSerializers.AddOrSetValue(ATypeInfo, AInstance);
+  Inc(FTypeSerializersChangeCount);
 end;
 
 function TMVCAbstractSerializer.TypeSerializerExists(const ATypeInfo: PTypeInfo): Boolean;

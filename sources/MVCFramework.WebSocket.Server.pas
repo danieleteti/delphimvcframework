@@ -443,8 +443,14 @@ begin
     LClients := FServer.GetClientsByGroup(AGroupName);
     for LClient in LClients do
     begin
-      FServer.SendTextToClient(LClient, AMessage);
-      Inc(Result);
+      // a member whose socket is gone must not stop the others (as BroadcastText)
+      try
+        FServer.SendTextToClient(LClient, AMessage);
+        Inc(Result);
+      except
+        on E: Exception do
+          FServer.DoLog(Format('Error sending to %s: %s', [LClient.ClientId, E.Message]));
+      end;
     end;
   end;
 end;
@@ -853,8 +859,15 @@ begin
     begin
       DoLog(Format('Client disconnected: %s', [LClient.ClientId]));
 
-      // Notify client disconnected
-      DoClientDisconnect(LClient);
+      // Notify client disconnected. The handler may write to this client's socket,
+      // which is often already closed: an exception here must not skip the Remove
+      // below, or a dead client stays in the list and the next send to it is an AV.
+      try
+        DoClientDisconnect(LClient);
+      except
+        on E: Exception do
+          DoLog(Format('OnClientDisconnect raised for %s: %s', [LClient.ClientId, E.Message]));
+      end;
 
       // Remove from clients list (will be freed automatically)
       FClientsLock.Enter;

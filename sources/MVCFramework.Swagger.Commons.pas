@@ -399,6 +399,8 @@ type
       const aControllerDefaultModelPluralName: String
       ): TArray<TSwagRequestParameter>;
     class function RttiTypeToSwagType(const aRttiType: TRttiType): TSwagTypeParameter;
+    class procedure SetResponseMediaTypes(const aSwagPathOperation: TSwagPathOperation;
+      const aMethod: TRttiMethod);
     class procedure FillOperationSummary(
       const aSwagPathOperation: TSwagPathOperation;
       const aMethod: TRttiMethod; const aSwagDefinitions: TObjectList<TSwagDefinition>;
@@ -466,6 +468,7 @@ uses
   MVCFramework.Serializer.Abstract,
   MVCFramework.Serializer.Commons,
   Swag.Doc.Path.Operation.Response,
+  Swag.Doc.Path.Operation.Content,
   Json.Schema.Field.Numbers,
   Json.Schema.Field.Strings,
   Json.Schema.Field.Arrays,
@@ -1436,6 +1439,68 @@ begin
       lSwagResponse.Free;
       raise;
     end;
+  end;
+
+  SetResponseMediaTypes(aSwagPathOperation, aMethod);
+end;
+
+class procedure TMVCSwagger.SetResponseMediaTypes(const aSwagPathOperation: TSwagPathOperation;
+  const aMethod: TRttiMethod);
+var
+  lJsonTypes, lOtherTypes: TList<string>;
+  lMime: string;
+  lResponse: TSwagResponse;
+  lMediaType: TSwagMediaType;
+  lReturnsStream: Boolean;
+begin
+  {An operation that produces a non-JSON type (an image, a file) still answers its
+   errors and its modelled responses in JSON. OpenAPI 3 says so per response, in
+   "content"; Swagger 2.0 cannot, so its output only gains the binary schema.}
+  lJsonTypes := TList<string>.Create;
+  lOtherTypes := TList<string>.Create;
+  try
+    for lMime in aSwagPathOperation.Produces do
+      if lMime.ToLower.Contains('json') then
+        lJsonTypes.Add(lMime)
+      else
+        lOtherTypes.Add(lMime);
+    if lOtherTypes.Count = 0 then
+      Exit; // a JSON-only operation: the operation-level types are already right
+    if lJsonTypes.Count = 0 then
+      lJsonTypes.Add(TMVCMediaType.APPLICATION_JSON);
+
+    lReturnsStream := Assigned(aMethod.ReturnType) and aMethod.ReturnType.IsInstance
+      and aMethod.ReturnType.AsInstance.MetaclassType.InheritsFrom(TStream);
+
+    for lResponse in aSwagPathOperation.Responses.Values do
+    begin
+      if lResponse.Content.Count > 0 then
+        Continue;
+      if not lResponse.Schema.IsEmpty then
+      begin
+        for lMime in lJsonTypes do
+        begin
+          lMediaType := lResponse.AddMediaType(lMime);
+          if lResponse.Schema.Name.IsEmpty then
+            lMediaType.Schema.JsonSchema := lResponse.Schema.JsonSchema.Clone as TJSONObject
+          else
+            lMediaType.Schema.Name := lResponse.Schema.Name;
+        end;
+      end
+      else if lReturnsStream and lResponse.StatusCode.StartsWith('2') then
+      begin
+        {The body is the stream itself. Swagger 2.0 also allows "type": "file" here, but
+         JSON Schema validators (openapi-spec-validator among them) reject it.}
+        lResponse.Schema.JsonSchema :=
+          TJSONObject.Create.AddPair('type', 'string').AddPair('format', 'binary');
+        for lMime in lOtherTypes do
+          lResponse.AddMediaType(lMime).Schema.JsonSchema :=
+            TJSONObject.Create.AddPair('type', 'string').AddPair('format', 'binary');
+      end;
+    end;
+  finally
+    lOtherTypes.Free;
+    lJsonTypes.Free;
   end;
 end;
 

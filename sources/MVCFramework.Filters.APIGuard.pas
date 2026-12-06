@@ -328,6 +328,11 @@ type
     constructor Create(const AStorage: IMVCAPIGuardStorage = nil;
       const AStatusPath: string = '/api-guard/status');
     destructor Destroy; override;
+    /// <summary>Flushes what is queued and stops the writer thread; idempotent, the destructor
+    /// calls it. A library (ISAPI, Apache) must call it before it is unloaded: the last engine
+    /// frees the guard in unit finalization, under the loader lock, where waiting for a thread
+    /// to end deadlocks. The guard keeps working afterwards, its audit log no longer written.</summary>
+    procedure Shutdown;
     /// <summary>A custom rule; the guard owns it. A response rule with a nil
     /// matcher counts the statuses set with OnStatusCodes.</summary>
     function AddRule(const AName: string; const APhase: TMVCAPIGuardPhase;
@@ -811,7 +816,7 @@ begin
   fWriter.Start;
 end;
 
-destructor TMVCAPIGuard.Destroy;
+procedure TMVCAPIGuard.Shutdown;
 begin
   if Assigned(fWriter) then
   begin
@@ -819,8 +824,13 @@ begin
     fStopping := True;
     fWake.SetEvent;
     fWriter.WaitFor;
-    fWriter.Free;
+    FreeAndNil(fWriter);
   end;
+end;
+
+destructor TMVCAPIGuard.Destroy;
+begin
+  Shutdown;
   fWake.Free;
   fPendingEvents.Free;
   fAlerts.Free;

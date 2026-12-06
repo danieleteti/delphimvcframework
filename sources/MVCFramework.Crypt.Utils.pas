@@ -33,8 +33,26 @@ uses
 
 type
   TIdHMACClass = class of TIdHMAC;
+  TMVCPBKDF2Hash = (pbhSHA1, pbhSHA256, pbhSHA512);
+
+// PBKDF2 (RFC 8018) over Indy's HMAC. Kept for compatibility with existing code
+// and stored hashes. The default PRF (TIdHMACSHA1) is computed by Indy itself;
+// TIdHMACSHA256/TIdHMACSHA512 need OpenSSL 1.0.2 (libeay32/ssleay32, end of life
+// since 2019) loaded with MVCCryptInit. New code: use the TMVCPBKDF2Hash overload.
+// An empty Password gives a different result on every call here: Indy's TIdHMAC replaces an
+// empty key with a random one. The TMVCPBKDF2Hash overload follows RFC 2104.
 function PBKDF2(const Password: TBytes; const Salt: TBytes; const IterationsCount: Integer;
-  const KeyLengthInBytes: Integer; PRFC: TIdHMACClass = nil): TBytes;
+  const KeyLengthInBytes: Integer; PRFC: TIdHMACClass = nil): TBytes; overload;
+
+// PBKDF2 (RFC 8018) over the RTL's HMAC (System.Hash): no OpenSSL, no MVCCryptInit.
+// For SHA-1 the result equals the overload above with TIdHMACSHA1.
+//   lKey := PBKDF2(TEncoding.UTF8.GetBytes(lPwd), lSalt, 600000, 32, pbhSHA256);
+function PBKDF2(const Password: TBytes; const Salt: TBytes; const IterationsCount: Integer;
+  const KeyLengthInBytes: Integer; const AHash: TMVCPBKDF2Hash): TBytes; overload;
+// ACount bytes from the operating system's cryptographic generator (BCryptGenRandom on Windows,
+// /dev/urandom elsewhere): what a salt, a token or a key needs. System.Random is not one.
+//   lSalt := RandomBytes(16);
+function RandomBytes(const ACount: Integer): TBytes;
 function BytesToHexString(const _B: TIdBytes): string; overload;
 function BytesToHexString(const _B: TBytes): string; overload;
 procedure MVCCryptInit;
@@ -42,7 +60,44 @@ procedure MVCCryptInit;
 implementation
 
 uses
-  IdSSLOpenSSL, MVCFramework.Commons, MVCFramework.Logger;
+{$IF Defined(MSWINDOWS)}
+  Winapi.Windows,
+{$ELSE}
+  System.Classes,
+{$ENDIF}
+  System.Hash, IdSSLOpenSSL, MVCFramework.Commons, MVCFramework.Logger;
+
+{$IF Defined(MSWINDOWS)}
+const
+  BCRYPT_USE_SYSTEM_PREFERRED_RNG = $00000002;
+
+function BCryptGenRandom(hAlgorithm: Pointer; pbBuffer: PByte; cbBuffer: ULONG;
+  dwFlags: ULONG): Integer; stdcall; external 'bcrypt.dll';
+{$ENDIF}
+
+function RandomBytes(const ACount: Integer): TBytes;
+{$IF not Defined(MSWINDOWS)}
+var
+  lStream: TFileStream;
+{$ENDIF}
+begin
+  if ACount < 0 then
+    raise EArgumentOutOfRangeException.Create('RandomBytes: ACount must not be negative');
+  SetLength(Result, ACount);
+  if ACount = 0 then
+    Exit;
+{$IF Defined(MSWINDOWS)}
+  if BCryptGenRandom(nil, @Result[0], ULONG(ACount), BCRYPT_USE_SYSTEM_PREFERRED_RNG) <> 0 then
+    raise EMVCException.Create('RandomBytes: BCryptGenRandom failed');
+{$ELSE}
+  lStream := TFileStream.Create('/dev/urandom', fmOpenRead or fmShareDenyNone);
+  try
+    lStream.ReadBuffer(Result[0], ACount);
+  finally
+    lStream.Free;
+  end;
+{$ENDIF}
+end;
 
 {
   PBKDF2 algorithm implementation from
@@ -129,10 +184,129 @@ begin
   end;
 end;
 
+function PBKDF2(const Password: TBytes; const Salt: TBytes; const IterationsCount: Integer;
+  const KeyLengthInBytes: Integer; const AHash: TMVCPBKDF2Hash): TBytes;
+var
+  lSha1In, lSha1Out, lSha1: THashSHA1;
+  lSha2In, lSha2Out, lSha2: THashSHA2;
+  lVersion: THashSHA2.TSHA2Version;
+  lKey, lIPad, lOPad, lU, lF: TBytes;
+  lBlockSize, I, lBlock, lIter, lDone, lCount: Integer;
+
+  // HMAC(Password, AData) from the two states prepared below: the padded key is hashed once per call,
+  // not once per iteration as the RTL's GetHMACAsBytes does
+  function PRF(const AData: TBytes): TBytes;
+  begin
+    if AHash = pbhSHA1 then
+    begin
+      lSha1 := lSha1In;
+      lSha1.Update(AData);
+      Result := lSha1.HashAsBytes;
+      lSha1 := lSha1Out;
+      lSha1.Update(Result);
+      Result := lSha1.HashAsBytes;
+    end
+    else
+    begin
+      lSha2 := lSha2In;
+      lSha2.Update(AData);
+      Result := lSha2.HashAsBytes;
+      lSha2 := lSha2Out;
+      lSha2.Update(Result);
+      Result := lSha2.HashAsBytes;
+    end;
+  end;
+
+begin
+  if IterationsCount < 1 then
+    raise EMVCException.Create('PBKDF2: IterationsCount must be at least 1');
+  if KeyLengthInBytes < 1 then
+    raise EMVCException.Create('PBKDF2: KeyLengthInBytes must be at least 1');
+
+  lVersion := THashSHA2.TSHA2Version.SHA256; // read only on the SHA-2 branch; set to keep the compiler quiet
+  // RFC 2104: a key longer than the block is hashed first, then both pads are the key padded to a block
+  lKey := Password;
+  if AHash = pbhSHA1 then
+  begin
+    lSha1In := THashSHA1.Create;
+    lBlockSize := lSha1In.GetBlockSize;
+    if Length(lKey) > lBlockSize then
+    begin
+      lSha1In.Update(lKey);
+      lKey := lSha1In.HashAsBytes;
+      lSha1In := THashSHA1.Create;
+    end;
+  end
+  else
+  begin
+    if AHash = pbhSHA256 then
+      lVersion := THashSHA2.TSHA2Version.SHA256
+    else
+      lVersion := THashSHA2.TSHA2Version.SHA512;
+    lSha2In := THashSHA2.Create(lVersion);
+    lBlockSize := lSha2In.GetBlockSize;
+    if Length(lKey) > lBlockSize then
+    begin
+      lSha2In.Update(lKey);
+      lKey := lSha2In.HashAsBytes;
+      lSha2In := THashSHA2.Create(lVersion);
+    end;
+  end;
+  SetLength(lIPad, lBlockSize);
+  SetLength(lOPad, lBlockSize);
+  for I := 0 to lBlockSize - 1 do
+  begin
+    if I < Length(lKey) then
+    begin
+      lIPad[I] := lKey[I] xor $36;
+      lOPad[I] := lKey[I] xor $5C;
+    end
+    else
+    begin
+      lIPad[I] := $36;
+      lOPad[I] := $5C;
+    end;
+  end;
+  if AHash = pbhSHA1 then
+  begin
+    lSha1In.Update(lIPad);
+    lSha1Out := THashSHA1.Create;
+    lSha1Out.Update(lOPad);
+  end
+  else
+  begin
+    lSha2In.Update(lIPad);
+    lSha2Out := THashSHA2.Create(lVersion);
+    lSha2Out.Update(lOPad);
+  end;
+
+  SetLength(Result, KeyLengthInBytes);
+  lDone := 0;
+  lBlock := 0;
+  while lDone < KeyLengthInBytes do
+  begin
+    Inc(lBlock);
+    // U1 = PRF(S || INT_32_BE(i)), Un = PRF(Un-1), F = U1 xor ... xor Uc
+    lU := PRF(Salt + TBytes.Create(Byte(lBlock shr 24), Byte(lBlock shr 16), Byte(lBlock shr 8), Byte(lBlock)));
+    lF := Copy(lU);
+    for lIter := 2 to IterationsCount do
+    begin
+      lU := PRF(lU);
+      for I := 0 to High(lF) do
+        lF[I] := lF[I] xor lU[I];
+    end;
+    lCount := Min(Length(lF), KeyLengthInBytes - lDone);
+    Move(lF[0], Result[lDone], lCount);
+    Inc(lDone, lCount);
+  end;
+end;
+
 function BytesToHexString(const _B: TIdBytes): string; overload;
 var
   _I: Integer;
 begin
+  // a string Result is not cleared on entry: in a loop it would keep the previous call's text
+  Result := '';
   for _I := low(_B) to high(_B) do
     Result := Result + IntToHex(_B[_I], 2);
 end;

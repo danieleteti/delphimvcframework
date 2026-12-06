@@ -337,84 +337,72 @@ end;
 class procedure TMVCWebSocketFrameParser.WriteFrame(AIOHandler: TIdIOHandler;
   const AFrame: TMVCWebSocketFrame);
 var
-  Byte1, Byte2: Byte;
-  ExtPayloadLen16: UInt16;
-  ExtPayloadLen64: UInt64;
-  PayloadToWrite: TBytes;
-  I: Integer;
+  lBuffer: TIdBytes;
+  lHeaderLen, lPos, I: Integer;
+  lPayloadLen: UInt64;
+  lMasked: TBytes;
 begin
-  // Prepare first byte
-  Byte1 := 0;
-  if AFrame.Fin then
-    Byte1 := Byte1 or $80;
-  Byte1 := Byte1 or ((AFrame.Reserved and $07) shl 4);
-  Byte1 := Byte1 or (Byte(Ord(AFrame.Opcode)) and $0F);
-
-  // Prepare second byte with payload length
-  Byte2 := 0;
+  // The whole frame goes out in ONE write: a header written byte by byte meant one send() per
+  // byte, and with Nagle on, a push could wait for the peer's delayed ACK (up to 200 ms)
+  lPayloadLen := AFrame.PayloadLength;
+  lHeaderLen := 2;
+  if lPayloadLen >= 65536 then
+    Inc(lHeaderLen, 8)
+  else if lPayloadLen >= 126 then
+    Inc(lHeaderLen, 2);
   if AFrame.Masked then
-    Byte2 := Byte2 or $80;
+    Inc(lHeaderLen, 4);
+  SetLength(lBuffer, lHeaderLen + Integer(lPayloadLen));
 
-  if AFrame.PayloadLength < 126 then
-  begin
-    Byte2 := Byte2 or Byte(AFrame.PayloadLength);
-  end
-  else if AFrame.PayloadLength < 65536 then
-  begin
-    Byte2 := Byte2 or 126;
-  end
+  lBuffer[0] := (Byte(Ord(AFrame.Opcode)) and $0F) or ((AFrame.Reserved and $07) shl 4);
+  if AFrame.Fin then
+    lBuffer[0] := lBuffer[0] or $80;
+  if lPayloadLen < 126 then
+    lBuffer[1] := Byte(lPayloadLen)
+  else if lPayloadLen < 65536 then
+    lBuffer[1] := 126
   else
-  begin
-    Byte2 := Byte2 or 127;
-  end;
+    lBuffer[1] := 127;
+  if AFrame.Masked then
+    lBuffer[1] := lBuffer[1] or $80;
+  lPos := 2;
 
-  // Write header
-  AIOHandler.Write(Byte1);
-  AIOHandler.Write(Byte2);
-
-  // Write extended payload length if needed
-  if AFrame.PayloadLength >= 126 then
+  // extended payload length, big-endian
+  if lPayloadLen >= 65536 then
   begin
-    if AFrame.PayloadLength < 65536 then
+    for I := 7 downto 0 do
     begin
-      // 16-bit length (big-endian) - write as individual bytes
-      ExtPayloadLen16 := AFrame.PayloadLength;
-      AIOHandler.Write(Byte((ExtPayloadLen16 shr 8) and $FF));  // High byte
-      AIOHandler.Write(Byte(ExtPayloadLen16 and $FF));           // Low byte
-    end
-    else
-    begin
-      // 64-bit length (big-endian) - write as individual bytes
-      ExtPayloadLen64 := AFrame.PayloadLength;
-      AIOHandler.Write(Byte((ExtPayloadLen64 shr 56) and $FF));
-      AIOHandler.Write(Byte((ExtPayloadLen64 shr 48) and $FF));
-      AIOHandler.Write(Byte((ExtPayloadLen64 shr 40) and $FF));
-      AIOHandler.Write(Byte((ExtPayloadLen64 shr 32) and $FF));
-      AIOHandler.Write(Byte((ExtPayloadLen64 shr 24) and $FF));
-      AIOHandler.Write(Byte((ExtPayloadLen64 shr 16) and $FF));
-      AIOHandler.Write(Byte((ExtPayloadLen64 shr 8) and $FF));
-      AIOHandler.Write(Byte(ExtPayloadLen64 and $FF));
+      lBuffer[lPos] := Byte((lPayloadLen shr (I * 8)) and $FF);
+      Inc(lPos);
     end;
+  end
+  else if lPayloadLen >= 126 then
+  begin
+    lBuffer[lPos] := Byte((lPayloadLen shr 8) and $FF);
+    lBuffer[lPos + 1] := Byte(lPayloadLen and $FF);
+    Inc(lPos, 2);
   end;
 
-  // Write masking key if needed
   if AFrame.Masked then
   begin
     for I := 0 to 3 do
-      AIOHandler.Write(AFrame.MaskingKey[I]);
+      lBuffer[lPos + I] := AFrame.MaskingKey[I];
+    Inc(lPos, 4);
   end;
 
-  // Write payload
-  if AFrame.PayloadLength > 0 then
+  if lPayloadLen > 0 then
   begin
-    PayloadToWrite := Copy(AFrame.Payload);
-
-    // Apply mask if needed
     if AFrame.Masked then
-      ApplyMask(PayloadToWrite, AFrame.MaskingKey);
-
-    AIOHandler.Write(TIdBytes(PayloadToWrite), Integer(AFrame.PayloadLength));
+    begin
+      lMasked := Copy(AFrame.Payload, 0, Integer(lPayloadLen));
+      ApplyMask(lMasked, AFrame.MaskingKey);
+      Move(lMasked[0], lBuffer[lPos], Integer(lPayloadLen));
+    end
+    else
+      Move(AFrame.Payload[0], lBuffer[lPos], Integer(lPayloadLen));
   end;
+
+  AIOHandler.Write(lBuffer);
 end;
 
 class function TMVCWebSocketFrameParser.CreateTextFrame(const AText: string;

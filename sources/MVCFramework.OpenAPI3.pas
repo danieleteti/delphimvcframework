@@ -755,6 +755,7 @@ function TMVCOpenAPISchemaBuilder.NewSchemaFor(
   ATypeInfo: PTypeInfo): TJsonObject;
 var
   lName: string;
+  lListType: TRttiType;
 begin
   Result := TJsonObject.Create;
   try
@@ -780,6 +781,22 @@ begin
     case ATypeInfo^.Kind of
       tkClass:
         begin
+          // a bare TObject (TMVCErrorResponse.Data) can hold anything: an empty schema, any JSON value
+          if ATypeInfo = TypeInfo(TObject) then
+            Exit;
+          // TList<T> / TObjectList<T> (and their descendants) are serialized as a JSON array of T
+          lListType := fRttiCtx.GetType(ATypeInfo);
+          while (lListType <> nil) and
+            not lListType.QualifiedName.StartsWith('System.Generics.Collections.TList<') do
+            lListType := lListType.BaseType;
+          if (lListType <> nil) and (lListType.GetProperty('List') <> nil) and
+            (lListType.GetProperty('List').PropertyType is TRttiDynamicArrayType) then
+          begin
+            Result.S['type'] := 'array';
+            Result.O['items'] := NewSchemaForRttiType(
+              TRttiDynamicArrayType(lListType.GetProperty('List').PropertyType).ElementType);
+            Exit;
+          end;
           lName := SchemaNameFor(ATypeInfo);
           EnsureClassSchemaRegistered(GetTypeData(ATypeInfo)^.ClassType, lName);
           Result.Free;
@@ -1018,11 +1035,34 @@ var
   lRttiType: TRttiType;
   lField: TRttiField;
   lLocAttr: TCustomAttribute;
-  lFromQS, lFromHeader, lFromCookie, lFromBody: Boolean;
+  lFromQS, lFromHeader, lFromCookie, lFromBody, lFromForm: Boolean;
   lFieldParamName: string;
   lTagsArrInArr: TArray<string>;
   lTagItem: string;
   lProducesType: TValue;
+  lFormSchema: TJsonObject;
+  lHasFileField: Boolean;
+
+  function NewFileSchema: TJsonObject;
+  begin
+    Result := TJsonObject.Create;
+    Result.S['type'] := 'string';
+    Result.S['format'] := 'binary';
+  end;
+
+  // a form body (fields and/or files) as the operation's requestBody
+  procedure SetFormRequestBody(const ASchema: TJsonObject; const AMultipart: Boolean);
+  begin
+    lRequestBody := lOperation.O['requestBody'];
+    lRequestBody.B['required'] := True;
+    lContent := lRequestBody.O['content'];
+    if AMultipart then
+      lMediaType := lContent.O['multipart/form-data']
+    else
+      lMediaType := lContent.O['application/x-www-form-urlencoded'];
+    lMediaType.O['schema'] := ASchema;
+    lRequestBodySet := True;
+  end;
 begin
   lConstraints := TDictionary<string, string>.Create;
   try
@@ -1100,27 +1140,55 @@ begin
       if LooksLikeRecord(lTypeInfo) and not IsNullableTypeInfo_External(lTypeInfo) then
       begin
         lRttiCtx := TRttiContext.Create;
+        // form fields ([MVCFromContentField]) and files go to the requestBody, not to parameters
+        lFormSchema := TJsonObject.Create;
         try
+          lFormSchema.S['type'] := 'object';
+          lHasFileField := False;
           lRttiType := lRttiCtx.GetType(lTypeInfo);
           for lField in lRttiType.GetFields do
           begin
             // no RTTI type (array [0..3] of Byte): the binder skips it too
             if lField.FieldType = nil then
               Continue;
-            // Form-file fields are multipart body inputs, not query/header/cookie
-            // parameters — skip them here (they would produce an invalid schema).
+            // Form-file fields are multipart body inputs: named like the binder
+            // names them (the field, or [MVCFromFile('x')]).
             if (lField.FieldType.Handle = TypeInfo(TMVCFormFile))
                or SameText(lField.FieldType.QualifiedName,
                     'System.TArray<MVCFramework.MinimalAPI.TMVCFormFile>') then
+            begin
+              lFieldParamName := lField.Name;
+              for lLocAttr in lField.GetAttributes do
+                if (string(lLocAttr.ClassName) = 'MVCFromFileAttribute')
+                   and (lRttiCtx.GetType(lLocAttr.ClassType).GetProperty('ParamName')
+                     .GetValue(lLocAttr).AsString <> '') then
+                  lFieldParamName := lRttiCtx.GetType(lLocAttr.ClassType)
+                    .GetProperty('ParamName').GetValue(lLocAttr).AsString;
+              if lField.FieldType.Handle = TypeInfo(TMVCFormFile) then
+                lFormSchema.O['properties'].O[lFieldParamName] := NewFileSchema
+              else
+              begin
+                lSchema := lFormSchema.O['properties'].O[lFieldParamName];
+                lSchema.S['type'] := 'array';
+                lSchema.O['items'] := NewFileSchema;
+              end;
+              lHasFileField := True;
               Continue;
+            end;
 
             lFromQS := False; lFromHeader := False;
-            lFromCookie := False; lFromBody := False;
+            lFromCookie := False; lFromBody := False; lFromForm := False;
             lFieldParamName := lField.Name;
             for lLocAttr in lField.GetAttributes do
             begin
               lTypeName := string(lLocAttr.ClassName);
-              if lTypeName = 'MVCFromQueryStringAttribute' then
+              if lTypeName = 'MVCFromContentFieldAttribute' then
+              begin
+                lFromForm := True;
+                lFieldParamName := lRttiCtx.GetType(lLocAttr.ClassType)
+                  .GetProperty('ParamName').GetValue(lLocAttr).AsString;
+              end
+              else if lTypeName = 'MVCFromQueryStringAttribute' then
               begin
                 lFromQS := True;
                 lFieldParamName := lRttiCtx.GetType(lLocAttr.ClassType)
@@ -1150,16 +1218,37 @@ begin
             end;
 
             lSchema := ASchemaBuilder.NewSchemaForRttiType(lField.FieldType);
-            if lFromQS or (not lFromHeader and not lFromCookie) then
+            if lFromForm then
+              lFormSchema.O['properties'].O[lFieldParamName] := lSchema
+            else if lFromQS or (not lFromHeader and not lFromCookie) then
               EmitParam(lParamsArr, lFieldParamName, 'query', False, lSchema, '')
             else if lFromHeader then
               EmitParam(lParamsArr, lFieldParamName, 'header', False, lSchema, '')
             else if lFromCookie then
               EmitParam(lParamsArr, lFieldParamName, 'cookie', False, lSchema, '');
           end;
+          if lFormSchema.Contains('properties') and IsBodyMethod(ARoute.Verb)
+             and not lRequestBodySet then
+          begin
+            SetFormRequestBody(lFormSchema, lHasFileField);
+            lFormSchema := nil; // owned by the document now
+          end;
         finally
+          lFormSchema.Free;
           lRttiCtx.Free;
         end;
+        Continue;
+      end;
+
+      // TMVCFormFile argument: the binder takes the first uploaded file
+      if IsBodyMethod(ARoute.Verb) and (lTypeInfo = TypeInfo(TMVCFormFile))
+         and not lRequestBodySet then
+      begin
+        lSchema := TJsonObject.Create;
+        lSchema.S['type'] := 'object';
+        lSchema.O['properties'].O['file'] := NewFileSchema;
+        lSchema.A['required'].Add('file');
+        SetFormRequestBody(lSchema, True);
         Continue;
       end;
 
@@ -1387,6 +1476,63 @@ begin
   Result.S['format'] := 'binary';
 end;
 
+// {singularmodel} / {pluralmodel} -> the names of the controller's MVCSWAGDefaultModel (as the Swagger 2 document does)
+function SwagApplyModelName(const AValue, ASingular, APlural: string): string;
+begin
+  Result := StringReplace(AValue, TSwaggerConst.SINGULAR_MODEL_NAME, ASingular, [rfReplaceAll]);
+  Result := StringReplace(Result, TSwaggerConst.PLURAL_MODEL_NAME, APlural, [rfReplaceAll]);
+end;
+
+function SwagHasModelName(const AValue: string): Boolean;
+begin
+  Result := AValue.Contains(TSwaggerConst.SINGULAR_MODEL_NAME) or AValue.Contains(TSwaggerConst.PLURAL_MODEL_NAME);
+end;
+
+// SWAGUseDefaultControllerModel -> the controller's MVCSWAGDefaultModel class
+// MVCSwagParam's JSON schema text; nil (no schema) when it is not a JSON object, so one bad
+// attribute does not fail the whole document
+function SwagParseJsonSchema(const AJsonSchema: string): TJsonObject;
+var
+  lParsed: TJsonBaseObject;
+begin
+  Result := nil;
+  try
+    lParsed := TJsonBaseObject.Parse(AJsonSchema);
+  except
+    on E: EJsonException do
+      Exit;
+  end;
+  if lParsed is TJsonObject then
+    Result := TJsonObject(lParsed)
+  else
+    lParsed.Free;
+end;
+
+function SwagResolveModelClass(const AClass, ADefaultModel: TClass): TClass;
+begin
+  Result := AClass;
+  if AClass = SWAGUseDefaultControllerModel then
+  begin
+    // a generic controller (TMVCActiveRecordController) has no default model: document "any value"
+    // rather than failing the whole document
+    if ADefaultModel = nil then
+      Result := TObject
+    else
+      Result := ADefaultModel;
+  end;
+end;
+
+// The parameter of AParams with this name and location, nil if none
+function FindParam(const AParams: TJsonArray; const AName, AIn: string): TJsonObject;
+var
+  I: Integer;
+begin
+  for I := 0 to AParams.Count - 1 do
+    if SameText(AParams.O[I].S['name'], AName) and SameText(AParams.O[I].S['in'], AIn) then
+      Exit(AParams.O[I]);
+  Result := nil;
+end;
+
 procedure TMVCControllerOpenAPISource.EmitControllerOperation(
   const APathsObject: TJsonObject;
   const ASchemaBuilder: TMVCOpenAPISchemaBuilder;
@@ -1406,8 +1552,9 @@ var
   lParameter: TRttiParameter;
   lAttr: TCustomAttribute;
   lParamName, lParamLocation, lTypeName, lOperationId, lEnumValue: string;
-  lFromQS, lFromHeader, lFromCookie, lFromBody: Boolean;
+  lFromQS, lFromHeader, lFromCookie, lFromBody, lFromForm: Boolean;
   lSchema: TJsonObject;
+  lFormSchema: TJsonObject;
   lAttrType: TRttiType;
   lAttrProp: TRttiProperty;
   lParamNameOverride: string;
@@ -1420,7 +1567,29 @@ var
   lTrimmedFullPattern: string;
   lProduces: string;
   lInner: TJsonObject;
+  lDefaultModel: TClass;
+  lDefaultSingular, lDefaultPlural: string;
+  lDefaultTags: TArray<string>;
+  lTag: string;
+  lSummary: MVCSwagSummaryAttribute;
+  lExisting: TJsonObject;
+  lModelClass: TClass;
 begin
+  // the controller's MVCSWAGDefaultModel / MVCSWAGDefaultSummaryTags (read as the Swagger 2 document reads them)
+  lDefaultModel := nil;
+  lDefaultSingular := '';
+  lDefaultPlural := '';
+  lDefaultTags := nil;
+  for lAttr in fRttiCtx.GetType(AControllerClass).GetAttributes do
+    if lAttr is MVCSWAGDefaultModel then
+    begin
+      lDefaultModel := MVCSWAGDefaultModel(lAttr).JsonSchemaClass;
+      lDefaultSingular := MVCSWAGDefaultModel(lAttr).SingularModelName;
+      lDefaultPlural := MVCSWAGDefaultModel(lAttr).PluralModelName;
+    end
+    else if lAttr is MVCSWAGDefaultSummaryTags then
+      lDefaultTags := MVCSWAGDefaultSummaryTags(lAttr).GetTags;
+
   // Compose the full pattern: controller path + method path.
   lFullPattern := AControllerPath;
   if AMethodPath <> '' then
@@ -1450,6 +1619,33 @@ begin
   lOperation := lPathObj.O[lVerbStr];
 
   lOperationId := AControllerClass.ClassName + '_' + AMethod.Name + '_' + lVerbStr;
+
+  // MVCSwagSummary: tags, summary, explicit operationId, deprecated
+  lSummary := nil;
+  for lAttr in AMethod.GetAttributes do
+    if lAttr is MVCSwagSummaryAttribute then
+      lSummary := MVCSwagSummaryAttribute(lAttr);
+  if lSummary <> nil then
+  begin
+    if lSummary.Tags = TSwaggerConst.USE_DEFAULT_SUMMARY_TAGS then
+    begin
+      // no MVCSWAGDefaultSummaryTags on the controller: the operation simply has no tags
+      for lTag in lDefaultTags do
+        lOperation.A['tags'].Add(lTag);
+    end
+    else
+      for lTag in lSummary.GetTags do
+        if lTag <> '' then
+          lOperation.A['tags'].Add(lTag);
+    // a {singularmodel}/{pluralmodel} text needs MVCSWAGDefaultModel; without it the text is skipped
+    if (lSummary.Description <> '') and ((lDefaultModel <> nil) or not SwagHasModelName(lSummary.Description)) then
+      lOperation.S['summary'] := SwagApplyModelName(lSummary.Description, lDefaultSingular, lDefaultPlural);
+    if (lSummary.OperationID <> '') and ((lDefaultModel <> nil) or not SwagHasModelName(lSummary.OperationID)) then
+      lOperationId := SwagApplyModelName(lSummary.OperationID, lDefaultSingular, lDefaultPlural);
+    if lSummary.Deprecated then
+      lOperation.B['deprecated'] := True;
+  end;
+  // a duplicate (overloads, a verb set) gets a suffix in TMVCOpenAPIDocumentBuilder.Build
   lOperation.S['operationId'] := lOperationId;
 
   // description from MVCDoc
@@ -1463,12 +1659,13 @@ begin
   lParamsArr := lOperation.A['parameters'];
   lRequestBodySet := False;
   SetLength(lConsumedPathParams, 0);
+  lFormSchema := nil;
 
   lParameters := AMethod.GetParameters;
   for lParameter in lParameters do
   begin
     lFromQS := False; lFromHeader := False;
-    lFromCookie := False; lFromBody := False;
+    lFromCookie := False; lFromBody := False; lFromForm := False;
     lParamNameOverride := '';
 
     // Skip framework context types
@@ -1505,7 +1702,33 @@ begin
         lAttrProp := lAttrType.GetProperty('ParamName');
         if lAttrProp <> nil then
           lParamNameOverride := lAttrProp.GetValue(lAttr).AsString;
+      end
+      else if lTypeName = 'MVCFromContentFieldAttribute' then
+      begin
+        lFromForm := True;
+        lAttrType := fRttiCtx.GetType(lAttr.ClassType);
+        lAttrProp := lAttrType.GetProperty('ParamName');
+        if lAttrProp <> nil then
+          lParamNameOverride := lAttrProp.GetValue(lAttr).AsString;
       end;
+    end;
+
+    // [MVCFromContentField] parameters: properties of a form requestBody, not query parameters
+    if lFromForm then
+    begin
+      if lFormSchema = nil then
+      begin
+        lRequestBody := lOperation.O['requestBody'];
+        lRequestBody.B['required'] := True;
+        lFormSchema := lRequestBody.O['content'].O['application/x-www-form-urlencoded'].O['schema'];
+        lFormSchema.S['type'] := 'object';
+      end;
+      lParamName := lParameter.Name;
+      if lParamNameOverride <> '' then
+        lParamName := lParamNameOverride;
+      lFormSchema.O['properties'].O[lParamName] :=
+        ASchemaBuilder.NewSchemaForRttiType(lParameter.ParamType);
+      Continue;
     end;
 
     if lFromBody and not lRequestBodySet then
@@ -1599,36 +1822,59 @@ begin
       begin
         if ParamLocation = plBody then
         begin
-          if (not lRequestBodySet) and (JsonSchemaClass <> nil) then
+          // The attribute documents the body: its model (a class, a record by name, the controller's
+          // default model, a JSON schema; an array of it with ptArray) wins over the argument's type.
+          lSchema := nil;
+          if JsonSchemaClass <> nil then
+          begin
+            lModelClass := SwagResolveModelClass(JsonSchemaClass, lDefaultModel);
+            lSchema := ASchemaBuilder.NewSchemaFor(lModelClass.ClassInfo);
+          end
+          else if RecordType <> nil then
+            lSchema := ASchemaBuilder.NewSchemaForRttiType(RecordType)
+          else if JsonSchema <> '' then
+            lSchema := SwagParseJsonSchema(JsonSchema);
+          if (lSchema <> nil) and (ParamType = ptArray) then
+          begin
+            lInner := lSchema;
+            lSchema := TJsonObject.Create;
+            lSchema.S['type'] := 'array';
+            lSchema.O['items'] := lInner;
+          end;
+          if (lSchema <> nil) or lRequestBodySet then
           begin
             lRequestBody := lOperation.O['requestBody'];
-            lRequestBody.B['required'] := Required;
-            lContent := lRequestBody.O['content'];
-            lMediaType := lContent.O['application/json'];
-            lMediaType.O['schema'] := ASchemaBuilder.NewSchemaFor(
-              JsonSchemaClass.ClassInfo);
+            if ParamDescription <> '' then
+              lRequestBody.S['description'] :=
+                SwagApplyModelName(ParamDescription, lDefaultSingular, lDefaultPlural);
+            if lSchema <> nil then
+            begin
+              lRequestBody.B['required'] := Required;
+              lRequestBody.O['content'].O['application/json'].O['schema'] := lSchema;
+            end;
             lRequestBodySet := True;
           end;
         end
         else if ParamLocation in [plQuery, plHeader, plPath, plFormData] then
         begin
-          // Avoid duplicating params already emitted from the signature.
-          lOperationIsPath := False;
-          for lTypeName in lConsumedPathParams do
-            if SameText(lTypeName, ParamName) then
-            begin
-              lOperationIsPath := True;
-              Break;
-            end;
-          if lOperationIsPath then Continue;
+          case ParamLocation of
+            plHeader: lParamLocation := 'header';
+            plPath: lParamLocation := 'path';
+          else
+            lParamLocation := 'query'; // OpenAPI 3 drops formData
+          end;
+          // A parameter already emitted from the signature gets the documentation, not a duplicate
+          lExisting := FindParam(lParamsArr, ParamName, lParamLocation);
+          if lExisting <> nil then
+          begin
+            if ParamDescription <> '' then
+              lExisting.S['description'] :=
+                SwagApplyModelName(ParamDescription, lDefaultSingular, lDefaultPlural);
+            Continue;
+          end;
           lParam := lParamsArr.AddObject;
           lParam.S['name'] := ParamName;
-          case ParamLocation of
-            plQuery: lParam.S['in'] := 'query';
-            plHeader: lParam.S['in'] := 'header';
-            plPath: lParam.S['in'] := 'path';
-            plFormData: lParam.S['in'] := 'query'; // OpenAPI 3 drops formData
-          end;
+          lParam.S['in'] := lParamLocation;
           lParam.B['required'] := Required or (ParamLocation = plPath);
           lSchema := TJsonObject.Create;
           case ParamType of
@@ -1650,7 +1896,8 @@ begin
             lSchema.S['type'] := 'string';
           end;
           if ParamDescription <> '' then
-            lParam.S['description'] := ParamDescription;
+            lParam.S['description'] :=
+              SwagApplyModelName(ParamDescription, lDefaultSingular, lDefaultPlural);
           if DefaultValue <> '' then
             lSchema.S['default'] := DefaultValue;
           lParam.O['schema'] := lSchema;
@@ -1702,13 +1949,14 @@ begin
       begin
         lResponse := lResponses.O[IntToStr(StatusCode)];
         if Description <> '' then
-          lResponse.S['description'] := Description
+          lResponse.S['description'] := SwagApplyModelName(Description, lDefaultSingular, lDefaultPlural)
         else
           lResponse.S['description'] := IntToStr(StatusCode);
         if (JsonSchemaClass <> nil) or (RecordType <> nil) then
         begin
           if JsonSchemaClass <> nil then
-            lSchema := ASchemaBuilder.NewSchemaFor(JsonSchemaClass.ClassInfo)
+            lSchema := ASchemaBuilder.NewSchemaFor(
+              SwagResolveModelClass(JsonSchemaClass, lDefaultModel).ClassInfo)
           else
             lSchema := ASchemaBuilder.NewSchemaForRttiType(RecordType);
           if IsArray then
@@ -1882,6 +2130,55 @@ begin
   end;
 end;
 
+// operationId must be unique in the whole document (OpenAPI 3.1, 4.8.10.1). Overloaded
+// actions, a multi-verb registration or two explicit ids can repeat one: the first keeps
+// it, the next ones get _2, _3... (never an id that is already used elsewhere).
+procedure MakeOperationIdsUnique(const APaths: TJsonObject);
+var
+  lAll, lUsed: TDictionary<string, Boolean>;
+  lPass, I, J, N: Integer;
+  lPathItem, lOperation: TJsonObject;
+  lId, lCandidate: string;
+begin
+  lAll := TDictionary<string, Boolean>.Create;
+  lUsed := TDictionary<string, Boolean>.Create;
+  try
+    for lPass := 1 to 2 do
+      for I := 0 to APaths.Count - 1 do
+      begin
+        if APaths.Items[I].Typ <> jdtObject then Continue;
+        lPathItem := APaths.Items[I].ObjectValue;
+        for J := 0 to lPathItem.Count - 1 do
+        begin
+          if lPathItem.Items[J].Typ <> jdtObject then Continue;
+          lOperation := lPathItem.Items[J].ObjectValue;
+          if not lOperation.Contains('operationId') then Continue;
+          lId := lOperation.S['operationId'];
+          if lPass = 1 then
+            lAll.AddOrSetValue(lId, True)
+          else
+          begin
+            lCandidate := lId;
+            N := 1;
+            while lUsed.ContainsKey(lCandidate) do
+            begin
+              repeat
+                Inc(N);
+                lCandidate := lId + '_' + IntToStr(N);
+              until not lAll.ContainsKey(lCandidate);
+            end;
+            lUsed.Add(lCandidate, True);
+            if lCandidate <> lId then
+              lOperation.S['operationId'] := lCandidate;
+          end;
+        end;
+      end;
+  finally
+    lUsed.Free;
+    lAll.Free;
+  end;
+end;
+
 function TMVCOpenAPIDocumentBuilder.Build: TJsonObject;
 var
   lDoc, lComponents, lSchemas: TJsonObject;
@@ -1906,6 +2203,7 @@ begin
     finally
       lBuilder.Free;
     end;
+    MakeOperationIdsUnique(lPaths);
 
     // If no schemas were registered, drop the components object so the spec
     // stays tidy (OpenAPI tolerates either presence or absence).

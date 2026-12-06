@@ -138,10 +138,21 @@ home=${__home__}                       # built-ins: __os__, __home__, __dmvc.ver
 ```bash
 PORT=8000
 DATABASE_PORT=$[PORT + 1000]                        # 9000
-DEBUG_LEVEL=$[IF PORT > 8000 THEN 3 ELSE 1]
-FULL_NAME=$[APP_NAME + "_v" + ToString(VERSION)]
-FULL_API_URL=${HOST}:$[API_PORT]/api/v$[VERSION]
+DEBUG_LEVEL=$[IF PORT > 8000 THEN 3 ELSE 1]         # 1
+APP_NAME=MyApp
+VERSION=1.5
+FULL_NAME=$[APP_NAME + "_v" + ToString(VERSION)]    # MyApp_v1.5
+HOST=localhost
+API_PORT=$[PORT + 3000]                             # 11000
+FULL_API_URL=${HOST}:$[API_PORT]/api/v$[VERSION]    # localhost:11000/api/v1.5
+QUOTED="$[PORT + 1]"                                # $[PORT + 1], quotes keep it literal
 ```
+
+- A key whose value reads as a number (`8000`, `-5`, `1.5`) is a number inside `$[...]`, so `+` adds.
+  A value that would not read back identically stays text: `01234` (leading zero), `1.10`, `0x1F`, `1e3`.
+- Numbers always use a dot decimal, whatever the machine locale.
+- In an unquoted value, `$[...]` is evaluated wherever it appears, also mixed with text and `${...}`.
+  Inside `'...'` or `"..."` it is plain text. An expression that starts the value may span lines; an inline one must close on its own line, otherwise its `$[` is plain text. A quoted value stays text inside `$[...]` even when it reads as a number. An unquoted secret containing `$[` is evaluated: quote it.
 
 Operators: `+ - * /`, `MOD`, `DIV`, comparisons, `LIKE`, `AND`/`OR`/`NOT`, `IF … THEN … ELSE …`.
 Functions: `sqrt, logn, log, round, abs, floor, ceil, power, contains, ToString, ToInteger, ToFloat, Min,

@@ -61,6 +61,7 @@ type
     procedure SetContentEncoding(const Value: string); override;
     function GetContentStream: TStream; override;
     function GetContentLength: Int64; override;
+    function BodyByteCount: Int64;
     procedure SetDate(const AValue: TDateTime); override;
     function GetRawWebResponse: TWebResponse; override;
     function IsContentMediaType(const AMediaType: string): Boolean; override;
@@ -82,7 +83,10 @@ type
 implementation
 
 uses
-  System.DateUtils, System.NetEncoding, MVCFramework.Commons;
+  System.DateUtils, System.NetEncoding, MVCFramework.Commons, IdGlobalProtocols;
+
+type
+  TIdHTTPResponseInfoAccess = class(TIdHTTPResponseInfo); // reaches the protected FRequestInfo (the verb)
 
 { TMVCIndyDirectResponse }
 
@@ -202,9 +206,22 @@ begin
   Result := FResponseInfo.ContentStream;
 end;
 
+function TMVCIndyDirectResponse.BodyByteCount: Int64;
+begin
+  // the bytes Indy writes: ContentText wins over ContentStream, encoded with the response charset
+  if FResponseInfo.ContentText <> '' then
+    Result := CharsetToEncoding(FResponseInfo.CharSet).GetByteCount(FResponseInfo.ContentText)
+  else if Assigned(FResponseInfo.ContentStream) then
+    Result := FResponseInfo.ContentStream.Size
+  else
+    Result := 0;
+end;
+
 function TMVCIndyDirectResponse.GetContentLength: Int64;
 begin
   Result := FResponseInfo.ContentLength;
+  if Result < 0 then // Indy computes it only when it writes the headers: count the body that is there, as HTTP.sys does
+    Result := BodyByteCount;
 end;
 
 procedure TMVCIndyDirectResponse.SetDate(const AValue: TDateTime);
@@ -291,6 +308,13 @@ begin
     (FResponseInfo.ContentLength = -1) then
     FResponseInfo.ContentLength := 0;
 
+  { A HEAD gets the headers of the GET, without the body (Indy never writes one for a HEAD).
+    Left at -1, Indy writes "Content-Length: 0" for every HEAD; RFC 9110 8.6 allows the length
+    the GET would have, or none, never a wrong one. So count the body, as Indy does for a GET. }
+  if (FResponseInfo.ContentLength = -1) and
+    (TIdHTTPResponseInfoAccess(FResponseInfo).FRequestInfo.CommandType = hcHEAD) then
+    FResponseInfo.ContentLength := BodyByteCount;
+
   if FSingleFlushResponse then
   begin
     // Opt-in: buffer headers+body and send in one IOHandler write.
@@ -340,8 +364,6 @@ begin
 end;
 
 type
-  TIdHTTPResponseInfoAccess = class(TIdHTTPResponseInfo); // reaches the protected FRequestInfo (the verb)
-
   TMVCIndyChunkedWriter = class(TInterfacedObject, IMVCChunkedResponseWriter)
   private
     FResponseInfo: TIdHTTPResponseInfo;

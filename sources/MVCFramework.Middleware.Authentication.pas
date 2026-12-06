@@ -159,7 +159,7 @@ procedure TMVCBasicAuthenticationMiddleware.OnBeforeControllerAction(
         [TMVCConfigKey.ServerName];
     end;
     AContext.Response.StatusCode := HTTP_STATUS.Unauthorized;
-    AContext.Response.SetCustomHeader('WWW-Authenticate', 'Basic realm=' + QuotedStr(FRealm));
+    AContext.Response.SetCustomHeader('WWW-Authenticate', 'Basic realm="' + FRealm.Replace(#13, '').Replace(#10, '').Replace('\', '\\').Replace('"', '\"') + '"'); // RFC 7617: a quoted-string
     AContext.SessionStop(False);
     AHandled := True;
   end;

@@ -300,10 +300,9 @@ begin
   fUsePKCE := True;
   fConnectTimeout := OIDC_DEFAULT_HTTP_TIMEOUT_MS;
   fReadTimeout := OIDC_DEFAULT_HTTP_TIMEOUT_MS;
-  // One-time startup notice about signature verification
+  // No startup notice here: it fired before SetJWKSProvider could run, even when a
+  // provider was configured. Without one, every sign-in logs SOIDCIDTokenNoSigVerify.
   fJWKSProvider := nil;
-  LogI('OIDC: ID token signature verification not configured. ' +
-    'Call SetJWKSProvider() to enable cryptographic verification via JWKS.');
 end;
 
 destructor TMVCOIDCAuthenticationFlow.Destroy;

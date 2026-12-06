@@ -31,6 +31,7 @@ uses
   System.SysUtils,
   System.Generics.Collections,
   System.Rtti,
+  MVCFramework.Nullables,
   MVCFramework.Validation,
   MVCFramework.ValidationEngine,
   MVCFramework.Validators;
@@ -525,6 +526,31 @@ type
     procedure TestOnValidateCombined_BothErrors_ShouldAccumulate;
     [Test]
     procedure TestOnValidateMultipleErrors_ShouldReturnAll;
+
+    // Nullable values reach value validators unwrapped
+    [Test]
+    procedure TestNullable_OutOfRange_ShouldFail;
+    [Test]
+    procedure TestNullable_InRange_ShouldPass;
+    [Test]
+    procedure TestNullable_Null_SkipsValueValidators_RequiredStillFails;
+  end;
+
+  /// <summary>
+  /// Validators on NullableXxx properties (see TestNullable_*).
+  /// </summary>
+  TNullableModel = class
+  private
+    FYear: NullableUInt16;
+    FCode: NullableString;
+    FNote: NullableString;
+  public
+    [MVCRange(1000, 2100)]
+    property Year: NullableUInt16 read FYear write FYear;
+    [MVCMaxLength(3)]
+    property Code: NullableString read FCode write FCode;
+    [MVCRequired]
+    property Note: NullableString read FNote write FNote;
   end;
 
 implementation
@@ -2353,6 +2379,66 @@ begin
     Assert.IsFalse(LValidator.Validate(LValue, nil), '10 digit CPF should fail');
   finally
     LValidator.Free;
+  end;
+end;
+
+procedure TTestValidators.TestNullable_OutOfRange_ShouldFail;
+var
+  LModel: TNullableModel;
+  LErrors: TDictionary<string, string>;
+begin
+  LModel := TNullableModel.Create;
+  try
+    LModel.Year := 50;
+    LModel.Code := 'TOOLONG';
+    LModel.Note := 'x';
+    Assert.IsFalse(TMVCValidationEngine.Validate(LModel, LErrors));
+    try
+      Assert.IsTrue(LErrors.ContainsKey('Year'));
+      Assert.IsTrue(LErrors.ContainsKey('Code'));
+      Assert.IsFalse(LErrors.ContainsKey('Note'));
+    finally
+      LErrors.Free;
+    end;
+  finally
+    LModel.Free;
+  end;
+end;
+
+procedure TTestValidators.TestNullable_InRange_ShouldPass;
+var
+  LModel: TNullableModel;
+  LErrors: TDictionary<string, string>;
+begin
+  LModel := TNullableModel.Create;
+  try
+    LModel.Year := 1600;
+    LModel.Code := 'ABC';
+    LModel.Note := 'x';
+    Assert.IsTrue(TMVCValidationEngine.Validate(LModel, LErrors));
+    Assert.IsNull(LErrors);
+  finally
+    LModel.Free;
+  end;
+end;
+
+procedure TTestValidators.TestNullable_Null_SkipsValueValidators_RequiredStillFails;
+var
+  LModel: TNullableModel;
+  LErrors: TDictionary<string, string>;
+begin
+  LModel := TNullableModel.Create;
+  try
+    // Year and Code are null: nothing to range/length-check. Note is null: required.
+    Assert.IsFalse(TMVCValidationEngine.Validate(LModel, LErrors));
+    try
+      Assert.AreEqual<NativeInt>(1, LErrors.Count);
+      Assert.IsTrue(LErrors.ContainsKey('Note'));
+    finally
+      LErrors.Free;
+    end;
+  finally
+    LModel.Free;
   end;
 end;
 
