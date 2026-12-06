@@ -29,6 +29,7 @@ uses
   System.IOUtils,
   Winapi.Windows,
   System.Math,
+  Vcl.Graphics,
   Vcl.Forms,
   Vcl.Controls,
   Vcl.StdCtrls,
@@ -408,6 +409,25 @@ begin
       ServiceRegistrationLine('AContainer', AUnit.TypeName, AInterfaceName));
 end;
 
+{ The height a word-wrapped label needs for ACaption at AWidth pixels: the hints differ in
+  length, and a fixed height clipped the longest one (New REST controller) }
+function WrappedTextHeight(AFont: TFont; const ACaption: string; AWidth: Integer): Integer;
+var
+  lBitmap: TBitmap;
+  lRect: TRect;
+begin
+  lBitmap := TBitmap.Create;
+  try
+    lBitmap.Canvas.Font.Assign(AFont);
+    lRect := Rect(0, 0, AWidth, 0);
+    DrawText(lBitmap.Canvas.Handle, PChar(ACaption), Length(ACaption), lRect,
+      DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
+    Result := lRect.Bottom;
+  finally
+    lBitmap.Free;
+  end;
+end;
+
 procedure NewRestControllerAction(const AProject: IOTAProject);
 var
   lName, lResource, lModel, lModelUnit: string;
@@ -457,7 +477,10 @@ var
     lLabel.Caption := ACaption;
     lLabel.WordWrap := AWrap;
     lLabel.AutoSize := False; // AutoSize does not measure before the form has a handle
-    lLabel.SetBounds(S(16), lTop, S(368), S(AHeight));
+    if AWrap then
+      lLabel.SetBounds(S(16), lTop, S(368), Max(S(AHeight), WrappedTextHeight(lForm.Font, ACaption, S(368))))
+    else
+      lLabel.SetBounds(S(16), lTop, S(368), S(AHeight));
     lTop := lLabel.Top + lLabel.Height + S(4);
   end;
 
@@ -868,7 +891,10 @@ var
     Result.WordWrap := AWrap;
     // AutoSize does not measure before the form has a handle: fixed heights
     Result.AutoSize := False;
-    Result.SetBounds(S(16), lTop, S(AWidth), S(IfThen(AWrap, 54, 16)));
+    if AWrap then
+      Result.SetBounds(S(16), lTop, S(AWidth), Max(S(16), WrappedTextHeight(Font, ACaption, S(AWidth))))
+    else
+      Result.SetBounds(S(16), lTop, S(AWidth), S(16));
     lTop := Result.Top + Result.Height + S(4);
   end;
 

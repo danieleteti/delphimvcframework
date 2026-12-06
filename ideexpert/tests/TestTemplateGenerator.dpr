@@ -92,6 +92,7 @@ var
   GTestResults: TList<TTestResult>;
   GDelphiPath: string;
   GSkipCompile: Boolean;
+  GCaseFilter: string; // --case=text: only the cases whose name contains it
   GMCPSources: string; // sources of mcp-server-delphi; '' = the MCP cases are generated but not compiled
   GMCPNotCompiled: TArray<string>;
   GExeWatchSDKOnly: Boolean; // --exewatch-sdk-only: just the checks on the SDK, in seconds
@@ -1266,6 +1267,21 @@ begin
   LTestCase.Config.B[TConfigKey.webmodule_middleware_jwt] := True;
   ATestCases.Add(LTestCase);
 
+  // ISAPI with API Guard + rate limit: the process-wide state is released in TerminateExtension,
+  // before unload (unit finalization runs under the loader lock)
+  LTestCase := Default(TTestCase);
+  LTestCase.Name := 'isapi_apiguard_ratelimit';
+  LTestCase.Config := CreateBaseConfig;
+  LTestCase.Config.S[TConfigKey.program_server_engine] := 'webbroker';
+  LTestCase.Config.S[TConfigKey.program_type] := TProgramTypes.ISAPI;
+  LTestCase.Config.B[TConfigKey.webmodule_middleware_apiguard] := True;
+  LTestCase.Config.B[TConfigKey.webmodule_middleware_ratelimit] := True;
+  LTestCase.MustContain := ['TestProject.dpr|ReleaseProcessState;', 'WebModuleU.pas|procedure ReleaseProcessState;',
+    'WebModuleU.pas|EnsureProcessState;', 'WebModuleU.pas|(gGuard as TMVCAPIGuard).Shutdown;',
+    'WebModuleU.pas|gRateLimitStorage := TMVCInMemoryRateLimitStorage.Create(rlsFixedWindow);'];
+  ATestCases.Add(LTestCase);
+  LTestCase := Default(TTestCase); // the cases below expect nothing of the above
+
   // === Apache module tests ===
 
   // Test 47: Apache minimal
@@ -1403,7 +1419,8 @@ begin
   LTestCase.ForbiddenFiles := [];
   LTestCase.MustContain := ['EngineConfigU.pas|AEngine.Use(FileServerBundle(''/static'', lWwwPath));',
     'EngineConfigU.pas|AEngine.Use(CORSHTTPFilter(''*''));', 'EngineConfigU.pas|AEngine.Use(ETagHTTPFilter());',
-    'EngineConfigU.pas|AEngine.Use(RateLimitHTTPFilter(60, 60));'];
+    'EngineConfigU.pas|lRateLimitOptions.Storage := gRateLimitStorage;',
+    'EngineConfigU.pas|AEngine.Use(RateLimitHTTPFilter(lRateLimitOptions));'];
   ATestCases.Add(LTestCase);
   LTestCase := Default(TTestCase);
 
@@ -2164,8 +2181,9 @@ begin
   LTestCase.Config.B[TConfigKey.webmodule_middleware_apiguard] := True;
   LTestCase.Config.B[TConfigKey.webmodule_middleware_cors] := True;
   LTestCase.MustContain := ['EngineConfigU.pas|MVCFramework.Filters.APIGuard,',
-    'EngineConfigU.pas|lGuard := TMVCAPIGuard.Create;', 'EngineConfigU.pas|AEngine.Use(APIGuardHTTPFilter(lGuard));',
-    'EngineConfigU.pas|lGuard.Scan.Configure', 'EngineConfigU.pas|lGuard.AddWhitelistIP', 'EngineConfigU.pas|lGuard.UseClientIp := True;'];
+    'EngineConfigU.pas|gGuard := TMVCAPIGuard.Create;', 'EngineConfigU.pas|AEngine.Use(APIGuardHTTPFilter(gGuard));',
+    'EngineConfigU.pas|gGuard.Scan.Configure', 'EngineConfigU.pas|gGuard.AddWhitelistIP', 'EngineConfigU.pas|gGuard.UseClientIp := True;'];
+  LTestCase.MustNotContain := ['EngineConfigU.pas|lGuard'];
   ATestCases.Add(LTestCase);
   LTestCase := Default(TTestCase);
 
@@ -2177,8 +2195,8 @@ begin
   LTestCase.Config.B[TConfigKey.controller_index_methods_generate] := False;
   LTestCase.Config.B['controller.main.generate'] := False;
   LTestCase.Config.B[TConfigKey.webmodule_middleware_apiguard] := True;
-  LTestCase.MustContain := ['EngineConfigU.pas|lGuard := TMVCAPIGuard.Create;', 'EngineConfigU.pas|AEngine.Use(APIGuardHTTPFilter(lGuard));',
-    'EngineConfigU.pas|lGuard.Scan.Configure', 'EngineConfigU.pas|lGuard.AddWhitelistIP', 'EngineConfigU.pas|lGuard.UseClientIp := True;'];
+  LTestCase.MustContain := ['EngineConfigU.pas|EnsureProcessState;', 'EngineConfigU.pas|gGuard := TMVCAPIGuard.Create;', 'EngineConfigU.pas|AEngine.Use(APIGuardHTTPFilter(gGuard));',
+    'EngineConfigU.pas|gGuard.Scan.Configure', 'EngineConfigU.pas|gGuard.AddWhitelistIP', 'EngineConfigU.pas|gGuard.UseClientIp := True;'];
   ATestCases.Add(LTestCase);
   LTestCase := Default(TTestCase);
 
@@ -2186,9 +2204,38 @@ begin
   LTestCase.Config := CreateBaseConfig;
   LTestCase.Config.S[TConfigKey.program_type] := TProgramTypes.ISAPI;
   LTestCase.Config.B[TConfigKey.webmodule_middleware_apiguard] := True;
+  // one guard per process: WebBroker creates one web module (so one engine) per concurrent request
   LTestCase.MustContain := ['WebModuleU.pas|MVCFramework.Filters.APIGuard,',
-    'WebModuleU.pas|lGuard := TMVCAPIGuard.Create;', 'WebModuleU.pas|fMVC.Use(APIGuardHTTPFilter(lGuard));',
-    'WebModuleU.pas|lGuard.Scan.Configure', 'WebModuleU.pas|lGuard.AddWhitelistIP', 'WebModuleU.pas|lGuard.UseClientIp := True;'];
+    'WebModuleU.pas|gGuard := TMVCAPIGuard.Create;', 'WebModuleU.pas|fMVC.Use(APIGuardHTTPFilter(gGuard));',
+    'WebModuleU.pas|gGuard.Scan.Configure', 'WebModuleU.pas|gGuard.AddWhitelistIP', 'WebModuleU.pas|gGuard.UseClientIp := True;',
+    'WebModuleU.pas|initialization', 'WebModuleU.pas|gGuard := nil;',
+    'WebModuleU.pas|EnsureProcessState;', 'WebModuleU.pas|(gGuard as TMVCAPIGuard).Shutdown;'];
+  LTestCase.MustNotContain := ['WebModuleU.pas|lGuard'];
+  ATestCases.Add(LTestCase);
+  LTestCase := Default(TTestCase);
+
+  LTestCase.Name := 'isapi_apiguard_ratelimit';
+  LTestCase.Config := CreateBaseConfig;
+  LTestCase.Config.S[TConfigKey.program_type] := TProgramTypes.ISAPI;
+  LTestCase.Config.B[TConfigKey.webmodule_middleware_apiguard] := True;
+  LTestCase.Config.B[TConfigKey.webmodule_middleware_ratelimit] := True;
+  LTestCase.MustContain := ['WebModuleU.pas|fMVC.Use(APIGuardHTTPFilter(gGuard));',
+    'WebModuleU.pas|gRateLimitStorage := TMVCInMemoryRateLimitStorage.Create(rlsFixedWindow);',
+    'WebModuleU.pas|lRateLimitOptions.Storage := gRateLimitStorage;', 'WebModuleU.pas|gRateLimitStorage := nil;'];
+  ATestCases.Add(LTestCase);
+  LTestCase := Default(TTestCase);
+
+  // console WebBroker: ConfigureEngine runs once per web module, so the same rule applies to EngineConfigU
+  LTestCase.Name := 'webbroker_console_apiguard_ratelimit';
+  LTestCase.Config := CreateBaseConfig;
+  LTestCase.Config.S[TConfigKey.program_type] := TProgramTypes.HTTP_CONSOLE;
+  LTestCase.Config.B[TConfigKey.webmodule_middleware_apiguard] := True;
+  LTestCase.Config.B[TConfigKey.webmodule_middleware_ratelimit] := True;
+  LTestCase.MustContain := ['EngineConfigU.pas|AEngine.Use(APIGuardHTTPFilter(gGuard));',
+    'EngineConfigU.pas|gGuard := TMVCAPIGuard.Create;',
+    'EngineConfigU.pas|gRateLimitStorage := TMVCInMemoryRateLimitStorage.Create(rlsFixedWindow);',
+    'EngineConfigU.pas|lRateLimitOptions.Storage := gRateLimitStorage;'];
+  LTestCase.MustNotContain := ['EngineConfigU.pas|lGuard'];
   ATestCases.Add(LTestCase);
   LTestCase := Default(TTestCase);
 end;
@@ -2745,7 +2792,7 @@ const
   RULES: array [0 .. 7, 0 .. 1] of string = (
     ('(?mi)^[ ]+\S.*;\r?\n(class )?(function|procedure|constructor|destructor) ',
       'no blank line between a section and the routine after it'),
-    ('(?ms)^var\r?$((?!^(begin|procedure|function|constructor|destructor)\b).)*?^var\r?$', 'two var sections in one routine'),
+    ('(?ms)^var\r?$((?!^(begin|procedure|function|constructor|destructor|implementation)\b).)*?^var\r?$', 'two var sections in one routine'),
     ('(?m)[ \t]+\r?$', 'trailing whitespace'),
     ('(\r?\n){3,}', 'two blank lines in a row'),
     ('(?mi)^[ ]*(begin|try|var|uses)\r?\n\r?\n', 'blank line after begin/try/var/uses'),
@@ -3697,7 +3744,7 @@ begin
   if TDirectory.Exists(LRoot) then
     TDirectory.Delete(LRoot, True);
   FakeLibrary(TPath.Combine(LRoot, 'old'), '0.8.0');
-  FakeLibrary(TPath.Combine(LRoot, 'good'), '0.9.0');
+  FakeLibrary(TPath.Combine(LRoot, 'good'), MCP_LIBRARY_MIN_VERSION); // tracks the minimum
   FakeLibrary(TPath.Combine(LRoot, 'noversion'), '');
   ForceDirectories(TPath.Combine(LRoot, 'empty'));
 
@@ -3719,7 +3766,7 @@ begin
     MCPLibraryWarning(' ' + TPath.Combine(LRoot, 'empty') + ' ; ' + TPath.Combine(LRoot, 'good') + ' ;') = '');
   SetEnvironmentVariable('DMVC_MCP_TEST_ROOT', PChar(LRoot));
   Check('$(NAME) in the library path is expanded from the environment',
-    FindMCPLibrary('$(DMVC_MCP_TEST_ROOT)\good', LFolder, LVersion) and (LVersion = '0.9.0') and
+    FindMCPLibrary('$(DMVC_MCP_TEST_ROOT)\good', LFolder, LVersion) and (LVersion = MCP_LIBRARY_MIN_VERSION) and
     (MCPLibraryWarning('$(DMVC_MCP_NOT_SET)\good;$(DMVC_MCP_TEST_ROOT)\good') = ''), LFolder + ' ' + LVersion);
   if GMCPSources <> '' then
     Check('the real library is found and is recent enough', MCPLibraryWarning(GMCPSources) = '',
@@ -3873,6 +3920,8 @@ begin
       GVerbose := True
     else if LArg = '--skip-compile' then
       GSkipCompile := True
+    else if LArg.StartsWith('--case=') then
+      GCaseFilter := LArg.Substring(7)
     else if LArg = '--exewatch-sdk-only' then
       GExeWatchSDKOnly := True
     else if LArg.StartsWith('--delphi=') then
@@ -3900,6 +3949,7 @@ var
   LTestCase: TTestCase;
   LDownloadsBefore: Integer;
   LCaseDirs: TArray<string>;
+  I: Integer;
 begin
   try
     Log('DMVCFramework Template Generator Test Tool');
@@ -4021,6 +4071,13 @@ begin
 
       CreateTestCases(LTestCases);
 
+      for I := LTestCases.Count - 1 downto 0 do
+        if (GCaseFilter <> '') and not LTestCases[I].Name.Contains(GCaseFilter) then
+        begin
+          LTestCases[I].Config.Free;
+          LTestCases.Delete(I);
+        end;
+
       for LTestCase in LTestCases do
       begin
         if not CheckAcceptedByTheForm(LTestCase.Config) then
@@ -4049,6 +4106,11 @@ begin
         Log('');
         Log('FAIL: a generated source breaks the code style.');
         ExitCode := 1;
+      end;
+      if GCaseFilter <> '' then
+      begin
+        Log('--case given: the Project Manager, msbuild, MCP and ExeWatch checks are skipped');
+        Exit;
       end;
       if not RunProjectItemsTests(LCaseDirs) then
       begin

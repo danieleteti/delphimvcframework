@@ -31,7 +31,7 @@ interface
 
 const
   MCP_LIBRARY_URL = 'https://github.com/danieleteti/mcp-server-delphi';
-  MCP_LIBRARY_MIN_VERSION = '0.9.0';
+  MCP_LIBRARY_MIN_VERSION = '0.11.0';
 
 /// The folder of ASearchPath (';' separated, $(NAME) expanded from the process
 /// environment) that holds the library, and the version its sources declare

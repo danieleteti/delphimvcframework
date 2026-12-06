@@ -82,7 +82,7 @@ type
       // AGENTS.md / CLAUDE.md / GEMINI.md + delphi-ai-skills in .claude\skills
       // (downloaded when the project is created). Default False.
       program_ai_skills = 'program.ai_skills';
-      // MCP server on /mcp (needs the external mcp-server-delphi library, 0.9.0+).
+      // MCP server on /mcp (needs the external mcp-server-delphi library, 0.11.0+).
       // All default False. Only projects with an EngineConfigU can have it.
       mcp_generate = 'mcp.generate';
       // --transport stdio in the same executable (console programs only)

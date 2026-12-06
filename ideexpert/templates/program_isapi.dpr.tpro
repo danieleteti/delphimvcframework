@@ -28,6 +28,9 @@ uses
 
 function TerminateExtension(dwFlags: DWORD): BOOL; stdcall;
 begin
+{{if @(webmodule_middleware_apiguard or webmodule_middleware_ratelimit)}}
+  ReleaseProcessState; // before unload: the guard's thread cannot be stopped under the loader lock
+{{endif}}
   ReleaseGlobalLogger;
   Result := Web.Win.ISAPIThreadPool.TerminateExtension(dwFlags);
 end;

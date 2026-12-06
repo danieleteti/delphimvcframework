@@ -563,7 +563,7 @@ procedure TfrmDMVCNewProject.UpdateMCPControls;
 const
   HINT_MCP = 'Publishes an MCP endpoint on /mcp (bearer token in .env; the JWT bearer middleware when the ' +
     'project has it) and generates Tools.SampleU with a sample ' +
-    'tool. The project needs mcp-server-delphi 0.9.0 or later in the library path: ' +
+    'tool. The project needs mcp-server-delphi 0.11.0 or later in the library path: ' +
     'https://github.com/danieleteti/mcp-server-delphi';
   HINT_MCP_OFF = 'Not available for this application type: the MCP endpoint is published in EngineConfigU, ' +
     'which ISAPI, Apache, FastCGI and WebBroker Windows service projects do not have.';

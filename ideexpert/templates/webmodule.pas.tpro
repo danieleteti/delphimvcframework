@@ -18,6 +18,12 @@ type
 
 var
   WebModuleClass: TComponentClass = {{:webmodule_classname}};
+{{if @(webmodule_middleware_apiguard or webmodule_middleware_ratelimit)}}
+
+// Stops and releases the process-wide API Guard / rate-limit counter. A library (ISAPI) calls it
+// from TerminateExtension; in an executable the finalization of this unit does it.
+procedure ReleaseProcessState;
+{{endif}}
 
 implementation
 
@@ -84,12 +90,79 @@ uses
 {{endif}}
   System.SysUtils;
 
-procedure {{:webmodule_classname}}.WebModuleCreate(Sender: TObject);
-{{if @(webmodule_middleware_apiguard or webmodule_middleware_ratelimit or webmodule_middleware_jwt or program_ssv_any or webmodule_middleware_staticfiles or program_openapi_swagger)}}
+{{if @(webmodule_middleware_apiguard or webmodule_middleware_ratelimit)}}
+
+// Process-wide state. Under WebBroker (ISAPI, Apache, Windows service, FastCGI, console WebBroker)
+// every concurrent request gets its own web module, so its own engine: a guard or a rate-limit
+// counter created per engine would each see only a slice of the traffic. So there is one of each,
+// created by the first engine (after Boot has loaded .env and the logger) and shared by the others.
 var
-{{endif}}
+  gProcessStateLock: TObject;
 {{if webmodule_middleware_apiguard}}
-  lGuard: IMVCAPIGuard;
+  gGuard: IMVCAPIGuard;
+{{endif}}
+{{if webmodule_middleware_ratelimit}}
+  gRateLimitStorage: IMVCRateLimitStorage;
+{{endif}}
+
+procedure EnsureProcessState;
+begin
+  TMonitor.Enter(gProcessStateLock);
+  try
+{{if webmodule_middleware_apiguard}}
+    if gGuard = nil then
+    begin
+      // API Guard: it blocks an IP (403) that trips a rule: scan (404/405), bruteforce (401/403), flood,
+      // injection probes, known attack tools. Tune it here; threshold = occurrences within the window,
+      // window and block time in seconds, 0 = permanent.
+      gGuard := TMVCAPIGuard.Create;
+      // gGuard.Scan.Configure(20, 60, 3600);
+      // gGuard.BruteForce.Configure(5, 300, 3600).OnPaths(['/auth']); // only the login
+      // gGuard.Flood.Enabled := False;
+      // gGuard.AddWhitelistIP('10.0.0.5');                // never blocked
+      // gGuard.BlockIP('203.0.113.7', 'known abuser');    // blocked now, 0 seconds = permanent
+      // Blacklist kept in a file, so it survives a restart (the folder must be writable):
+      // gGuard := TMVCAPIGuard.Create(TMVCAPIGuardFileStorage.Create(TPath.Combine(AppPath, 'apiguard_blacklist.txt')));
+      // Behind a reverse proxy the peer is the proxy: read the client from X-Forwarded-For, only if the proxy sets it
+      // MVCTrustProxyForwardedHeaders := True;
+      // gGuard.UseClientIp := True;
+      // GET /api-guard/status (rules, blocked IPs, alerts) answers localhost only; AddMonitorIP adds more.
+      // More in MVCFramework.Filters.APIGuard and docs/apiguard_filter.md of the framework.
+    end;
+{{endif}}
+{{if webmodule_middleware_ratelimit}}
+    if gRateLimitStorage = nil then
+      gRateLimitStorage := TMVCInMemoryRateLimitStorage.Create(rlsFixedWindow);
+{{endif}}
+  finally
+    TMonitor.Exit(gProcessStateLock);
+  end;
+end;
+
+// A library calls it from TerminateExtension, before it is unloaded: unit finalization runs under
+// the loader lock, where stopping the guard's thread would deadlock. An executable needs nothing.
+procedure ReleaseProcessState;
+begin
+  TMonitor.Enter(gProcessStateLock);
+  try
+{{if webmodule_middleware_apiguard}}
+    // the engines still hold the guard: stop its writer thread now, not when the last one is freed
+    if gGuard <> nil then
+      (gGuard as TMVCAPIGuard).Shutdown;
+    gGuard := nil;
+{{endif}}
+{{if webmodule_middleware_ratelimit}}
+    gRateLimitStorage := nil;
+{{endif}}
+  finally
+    TMonitor.Exit(gProcessStateLock);
+  end;
+end;
+
+{{endif}}
+procedure {{:webmodule_classname}}.WebModuleCreate(Sender: TObject);
+{{if @(webmodule_middleware_ratelimit or webmodule_middleware_jwt or program_ssv_any or webmodule_middleware_staticfiles or program_openapi_swagger)}}
+var
 {{endif}}
 {{if webmodule_middleware_ratelimit}}
   lRateLimitOptions: TMVCRateLimitOptions;
@@ -109,6 +182,9 @@ var
   lSwaggerUIOptions: TMVCStaticFilesOptions;
 {{endif}}
 begin
+{{if @(webmodule_middleware_apiguard or webmodule_middleware_ratelimit)}}
+  EnsureProcessState; // the process-wide guard / rate-limit counter, created by the first engine
+{{endif}}
   fMVC := TMVCEngine.Create(Self,
     procedure(AConfig: TMVCConfig)
     begin
@@ -155,23 +231,9 @@ begin
   // HTTPFilter chain (engine-wide). Order matters: first = outermost. The filters wrap the whole
   // request: the classic middleware, the routing and the action.
 {{if webmodule_middleware_apiguard}}
-  // API Guard: first, so it counts the requests every other filter answers. It blocks an IP (403) that
-  // trips a rule: scan (404/405), bruteforce (401/403), flood, injection probes, known attack tools.
-  // Tune it here; threshold = occurrences within the window, window and block time in seconds, 0 = permanent.
-  lGuard := TMVCAPIGuard.Create;
-  // lGuard.Scan.Configure(20, 60, 3600);
-  // lGuard.BruteForce.Configure(5, 300, 3600).OnPaths(['/auth']); // only the login
-  // lGuard.Flood.Enabled := False;
-  // lGuard.AddWhitelistIP('10.0.0.5');                // never blocked
-  // lGuard.BlockIP('203.0.113.7', 'known abuser');    // blocked now, 0 seconds = permanent
-  // Blacklist kept in a file, so it survives a restart (the folder must be writable):
-  // lGuard := TMVCAPIGuard.Create(TMVCAPIGuardFileStorage.Create(TPath.Combine(AppPath, 'apiguard_blacklist.txt')));
-  // Behind a reverse proxy the peer is the proxy: read the client from X-Forwarded-For, only if the proxy sets it
-  // MVCTrustProxyForwardedHeaders := True;
-  // lGuard.UseClientIp := True;
-  // GET /api-guard/status (rules, blocked IPs, alerts) answers localhost only; AddMonitorIP adds more.
-  // More in MVCFramework.Filters.APIGuard and docs/apiguard_filter.md of the framework.
-  fMVC.Use(APIGuardHTTPFilter(lGuard));
+  // API Guard: first, so it counts the requests every other filter answers.
+  // One guard for the process, created and tuned in EnsureProcessState above.
+  fMVC.Use(APIGuardHTTPFilter(gGuard));
 {{endif}}
 {{if program_ssv_any}}
   fMVC.Use(RedirectHTTPFilter(['/'], '/web'));
@@ -198,6 +260,7 @@ begin
   lRateLimitOptions := TMVCRateLimitOptions.Default;
   lRateLimitOptions.MaxRequests := 10;
   lRateLimitOptions.WindowSeconds := 60;
+  lRateLimitOptions.Storage := gRateLimitStorage; // one counter per process, see EnsureProcessState
   // lRateLimitOptions.ExcludedPaths := ['/health'];
   lRateLimitOptions.OnExceeded :=
     procedure(const AContext: TWebContext; const AKey: string;
@@ -306,5 +369,16 @@ procedure {{:webmodule_classname}}.WebModuleDestroy(Sender: TObject);
 begin
   fMVC.Free;
 end;
+{{if @(webmodule_middleware_apiguard or webmodule_middleware_ratelimit)}}
+
+initialization
+
+  gProcessStateLock := TObject.Create;
+
+finalization
+
+  ReleaseProcessState; // nothing left to do when a library already called it
+  gProcessStateLock.Free;
+{{endif}}
 
 end.
