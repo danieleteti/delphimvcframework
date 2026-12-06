@@ -44,6 +44,10 @@ function MCPVersionAtLeast(const AVersion, AMinimum: string): Boolean;
 /// '' when the library is there and recent enough, otherwise what to tell the user
 function MCPLibraryWarning(const ASearchPath: string): string;
 
+/// The short note for the wizard's Options page: missing, too old (with the version
+/// found) or found. AMissing is True when the project would not compile as it is.
+function MCPLibraryNote(const ASearchPath: string; out AMissing: Boolean): string;
+
 implementation
 
 uses
@@ -135,6 +139,24 @@ begin
   else if (lVersion = '') or not MCPVersionAtLeast(lVersion, MCP_LIBRARY_MIN_VERSION) then
     Result := Format('the MCP server needs mcp-server-delphi %s or later; the library path has %s in %s. ' +
       'Update it from %s', [MCP_LIBRARY_MIN_VERSION, lVersion, lFolder, MCP_LIBRARY_URL]);
+end;
+
+function MCPLibraryNote(const ASearchPath: string; out AMissing: Boolean): string;
+var
+  lFolder, lVersion: string;
+begin
+  AMissing := True;
+  if not FindMCPLibrary(ASearchPath, lFolder, lVersion) then
+    Exit('mcp-server-delphi ' + MCP_LIBRARY_MIN_VERSION + ' or later is not in the IDE library ' +
+      'path: the project will not compile until it is installed. ' + MCP_LIBRARY_URL);
+  if lVersion = '' then
+    Exit('The mcp-server-delphi in the IDE library path does not declare its version; the project needs ' +
+      MCP_LIBRARY_MIN_VERSION + ' or later: update it. ' + MCP_LIBRARY_URL);
+  if not MCPVersionAtLeast(lVersion, MCP_LIBRARY_MIN_VERSION) then
+    Exit('mcp-server-delphi ' + lVersion + ' is in the IDE library path, but the project needs ' +
+      MCP_LIBRARY_MIN_VERSION + ' or later: update it. ' + MCP_LIBRARY_URL);
+  AMissing := False;
+  Result := 'Uses mcp-server-delphi ' + lVersion + ' (found in the IDE library path): ' + MCP_LIBRARY_URL;
 end;
 
 end.

@@ -102,10 +102,10 @@ begin
     WizardForm.SetCustomMode(APreset = ppCustom);
     WizardForm.SetMinimalAPIMode(APreset in [ppMinimalAPIRest, ppMinimalAPIWebApp]);
     WizardForm.SetMCPServerMode(APreset = ppMCPServer);
-    WizardForm.MCPLibraryProbe :=
+    WizardForm.MCPLibrarySearchPath :=
       function: string
       begin
-        Result := MCPLibraryWarning(IDELibrarySearchPath);
+        Result := IDELibrarySearchPath;
       end;
     WizardForm.ExeWatchSDKProbe :=
       function: TExeWatchSDK

@@ -3683,6 +3683,7 @@ var
 
 var
   LDir, LDpr, LError, LRoot, LFolder, LVersion, LWarning: string;
+  LMissing: Boolean;
   LWrong: Integer;
   LUnit: TDMVCNewUnit;
 begin
@@ -3771,6 +3772,21 @@ begin
   if GMCPSources <> '' then
     Check('the real library is found and is recent enough', MCPLibraryWarning(GMCPSources) = '',
       MCPLibraryWarning(GMCPSources));
+
+  // --- the note on the wizard's Options page tells missing from too old
+  LWarning := MCPLibraryNote(TPath.Combine(LRoot, 'empty'), LMissing);
+  Check('Options note, library missing: says so', LMissing and LWarning.Contains('is not in the IDE library path'),
+    LWarning);
+  LWarning := MCPLibraryNote(TPath.Combine(LRoot, 'old'), LMissing);
+  Check('Options note, library too old: names the version found and does not call it missing',
+    LMissing and LWarning.Contains('0.8.0') and LWarning.Contains(MCP_LIBRARY_MIN_VERSION) and
+    not LWarning.Contains('is not in the IDE library path'), LWarning);
+  LWarning := MCPLibraryNote(TPath.Combine(LRoot, 'noversion'), LMissing);
+  Check('Options note, library without a version: asks to update, does not call it missing',
+    LMissing and not LWarning.Contains('is not in the IDE library path'), LWarning);
+  LWarning := MCPLibraryNote(TPath.Combine(LRoot, 'good'), LMissing);
+  Check('Options note, library found: not missing, with the version',
+    (not LMissing) and LWarning.Contains('found') and LWarning.Contains(MCP_LIBRARY_MIN_VERSION), LWarning);
 
   Result := not LFailed;
 end;

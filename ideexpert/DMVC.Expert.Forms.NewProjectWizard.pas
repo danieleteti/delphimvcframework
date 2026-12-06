@@ -200,7 +200,7 @@ type
     fIsMinimalAPIPreset: Boolean;
     fIsMCPServerPreset: Boolean;
     fEngineChoice: Integer; // engine picked by the user, restored when ISAPI/Apache/FastCGI release the combo
-    fMCPLibraryProbe: TFunc<string>;
+    fMCPLibrarySearchPath: TFunc<string>;
     fMCPLibraryNote: string;
     fMCPLibraryMissing: Boolean;
     fMCPLibraryNoteReady: Boolean;
@@ -248,7 +248,7 @@ type
     /// Tells whether mcp-server-delphi is where the IDE will find it: '' when it is,
     /// otherwise what to tell the user. Not set (the standalone test): the notice
     /// states the requirement without checking it.
-    property MCPLibraryProbe: TFunc<string> read fMCPLibraryProbe write fMCPLibraryProbe;
+    property MCPLibrarySearchPath: TFunc<string> read fMCPLibrarySearchPath write fMCPLibrarySearchPath;
     /// Where the ExeWatch SDK is for the IDE (Location eslNotFound when it will not
     /// find it). Not set (the standalone test): the hint states the requirement
     /// without checking it.
@@ -536,24 +536,18 @@ begin
 end;
 
 function TfrmDMVCNewProject.MCPLibraryNote: string;
-var
-  lWarning: string;
 begin
   // the library path does not change while the wizard is open, and this runs on every idle
   if not fMCPLibraryNoteReady then
   begin
-    lWarning := '';
-    if Assigned(fMCPLibraryProbe) then
-      lWarning := fMCPLibraryProbe();
-    fMCPLibraryMissing := lWarning <> '';
-    if lWarning <> '' then
-      fMCPLibraryNote := 'mcp-server-delphi ' + MCP_LIBRARY_MIN_VERSION + ' or later is not in the IDE library ' +
-        'path: the project will not compile until it is installed. ' + MCP_LIBRARY_URL
-    else if Assigned(fMCPLibraryProbe) then
-      fMCPLibraryNote := 'Uses mcp-server-delphi (found in the IDE library path): ' + MCP_LIBRARY_URL
+    if Assigned(fMCPLibrarySearchPath) then
+      fMCPLibraryNote := DMVC.Expert.MCPLibrary.MCPLibraryNote(fMCPLibrarySearchPath(), fMCPLibraryMissing)
     else
+    begin
+      fMCPLibraryMissing := False;
       fMCPLibraryNote := 'Needs mcp-server-delphi ' + MCP_LIBRARY_MIN_VERSION +
         ' or later in the IDE library path: ' + MCP_LIBRARY_URL;
+    end;
     fMCPLibraryNoteReady := True;
   end;
   Result := fMCPLibraryNote;

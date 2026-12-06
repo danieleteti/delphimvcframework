@@ -57,10 +57,10 @@ begin
   LWizardForm := TfrmDMVCNewProject.Create(nil);
   try
     // the library path to check comes from DMVC_MCP_LIBRARY_PATH, as the IDE one does in the real wizard
-    LWizardForm.MCPLibraryProbe :=
+    LWizardForm.MCPLibrarySearchPath :=
       function: string
       begin
-        Result := MCPLibraryWarning(GetEnvironmentVariable('DMVC_MCP_LIBRARY_PATH'));
+        Result := GetEnvironmentVariable('DMVC_MCP_LIBRARY_PATH');
       end;
     // same for the ExeWatch SDK: DMVC_EXEWATCH_LIBRARY_PATH stands for the library path of the IDE
     LWizardForm.ExeWatchSDKProbe :=
