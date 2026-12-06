@@ -66,7 +66,7 @@ uses
   MVCFramework.Server.Factory,
   MVCFramework.MinimalAPI in '..\..\sources\MVCFramework.MinimalAPI.pas',
   MVCFramework.OpenAPI3 in '..\..\sources\MVCFramework.OpenAPI3.pas',
-  MVCFramework.Middleware.OpenAPI3 in '..\..\sources\MVCFramework.Middleware.OpenAPI3.pas',
+  MVCFramework.Filters.OpenAPI,
   Entities.PersonU in 'Entities.PersonU.pas',
   Services.PeopleU in 'Services.PeopleU.pas',
   RoutesU in 'RoutesU.pas';
@@ -103,14 +103,14 @@ begin
     ConfigureRoutes(lEngine.Root);
 
     // OpenAPI 3.1 emitter. Auto-discovers the minimal API routes from the
-    // engine's middleware stack each time /openapi.json is requested.
+    // engine each time /openapi.json is requested.
     lOAInfo.Title := 'DMVC Minimal API Sample';
     lOAInfo.Version := '1.0';
     lOAInfo.Description := 'Example OpenAPI 3.1 emission over a Minimal API server.';
     lOAInfo.ContactName := 'DMVCFramework';
     lOAInfo.ContactUrl := 'https://github.com/danieleteti/delphimvcframework';
     lOAInfo.LicenseName := 'Apache-2.0';
-    lEngine.AddMiddleware(TMVCOpenAPI3Middleware.Create(lEngine, lOAInfo));
+    lEngine.Use(OpenAPIHTTPFilter(lEngine, lOAInfo));
 
     WriteLn(Format('Server starting on http://localhost:%d (Indy Direct)', [PORT]));
     WriteLn;

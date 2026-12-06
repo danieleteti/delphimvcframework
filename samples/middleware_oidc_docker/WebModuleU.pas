@@ -44,8 +44,8 @@ uses
   MVCFramework.JWT,
   MVCFramework.Logger,
   MVCFramework.View.Renderers.TemplatePro,
-  MVCFramework.Middleware.OIDC,
-  MVCFramework.Middleware.ActiveRecord,
+  MVCFramework.Filters.OIDC,
+  MVCFramework.Filters.ActiveRecord,
   MVCFramework.ActiveRecord,
   FireDAC.Stan.Intf,
   FireDAC.Stan.Def,
@@ -82,6 +82,8 @@ begin
 end;
 
 procedure TOIDCDockerSampleWebModule.WebModuleCreate(Sender: TObject);
+var
+  lOIDC: TMVCOIDCOptions;
 begin
   // Database connection pool
   ConfigureDatabase;
@@ -123,27 +125,27 @@ begin
   FEngine.AddController(TUserController);
   FEngine.AddController(THealthController);
 
-  // Middleware stack (order matters)
-  // 1. ActiveRecord (DB connection per request - must be before OIDC)
-  FEngine.AddMiddleware(TMVCActiveRecordMiddleware.Create('pgconnection'));
+  // Filters (order matters: the first registered is the outermost)
+  // 1. ActiveRecord: the DB connection per request. It must wrap OIDC, whose
+  //    callback (HandleOIDCUser) reads and writes TUser.
+  FEngine.Use(ActiveRecordHTTPFilter('pgconnection'));
   // 2. OIDC authentication
-  FEngine.AddMiddleware(
-    UseOIDCAuthentication(
-      HandleOIDCUser, HandleAuthRequired,
-      TAppConfig.OIDCIssuer, TAppConfig.OIDCClientId,
-      TAppConfig.OIDCClientSecret, TAppConfig.OIDCRedirectUri,
-      TAppConfig.JWTSecret,
-      '/auth/login', '/auth/callback', '/auth/logout',
-      '/dashboard', '/',
-      'openid email profile',
-      TAppConfig.JWTExpirationHours * 60,
-      [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.IssuedAt],
-      300
-    )
-    .SetCookieName('oidc_docker_session')
-    .SetCookieSecure(TAppConfig.BaseURL.StartsWith('https'))
-    .SetBaseURL(TAppConfig.BaseURL)
-  );
+  lOIDC := TMVCOIDCOptions.Default;
+  lOIDC.OnUserAuthenticated := HandleOIDCUser;
+  lOIDC.OnAuthRequired := HandleAuthRequired;
+  lOIDC.Issuer := TAppConfig.OIDCIssuer;
+  lOIDC.ClientId := TAppConfig.OIDCClientId;
+  lOIDC.ClientSecret := TAppConfig.OIDCClientSecret;
+  lOIDC.RedirectUri := TAppConfig.OIDCRedirectUri;
+  lOIDC.JWTSecret := TAppConfig.JWTSecret;
+  lOIDC.PostLoginRedirectURL := '/dashboard';
+  lOIDC.PostLogoutRedirectURL := '/';
+  lOIDC.JWTExpirationMinutes := TAppConfig.JWTExpirationHours * 60;
+  lOIDC.ClaimsToCheck := [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.IssuedAt];
+  lOIDC.Cookie.Name := 'oidc_docker_session';
+  lOIDC.Cookie.Secure := TAppConfig.BaseURL.StartsWith('https');
+  lOIDC.BaseURL := TAppConfig.BaseURL;
+  FEngine.Use(OIDCAuthenticationBundle(lOIDC));
 end;
 
 procedure TOIDCDockerSampleWebModule.HandleOIDCUser(

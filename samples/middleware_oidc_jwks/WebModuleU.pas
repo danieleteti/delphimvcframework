@@ -40,7 +40,7 @@ uses
   MVCFramework.Commons,
   MVCFramework.DotEnv,
   MVCFramework.JWT,
-  MVCFramework.Middleware.OIDC,
+  MVCFramework.Filters.OIDC,
   // JWKS support - opt-in, requires TaurusTLS + OpenSSL DLLs at runtime.
   // Without this unit, OIDC works but relies on TLS trust for ID token validation.
   // With this unit, ID token signatures are cryptographically verified against
@@ -51,7 +51,7 @@ uses
 
 procedure TOIDCJWKSSampleWebModule.WebModuleCreate(Sender: TObject);
 var
-  lOIDCMiddleware: TMVCOIDCAuthenticationMiddleware;
+  lOIDC: TMVCOIDCOptions;
 begin
   FEngine := TMVCEngine.Create(Self,
     procedure(Config: TMVCConfig)
@@ -65,36 +65,29 @@ begin
   FEngine.SetViewEngine(TMVCTemplateProViewEngine);
   FEngine.AddController(THomeController);
 
-  // Create the OIDC middleware
-  lOIDCMiddleware := UseOIDCAuthentication(
-    HandleOIDCUser,
-    HandleAuthRequired,
-    dotEnv.Env('OIDC_ISSUER', ''),
-    dotEnv.Env('OIDC_CLIENT_ID', ''),
-    dotEnv.Env('OIDC_CLIENT_SECRET', ''),
-    dotEnv.Env('BASE_URL', 'http://localhost:8080') + '/auth/callback',
-    dotEnv.Env('JWT_SECRET', ''),
-    '/auth/login',
-    '/auth/callback',
-    '/auth/logout',
-    '/dashboard',
-    '/',
-    'openid email profile',
-    dotEnv.Env('JWT_EXPIRATION_HOURS', 8) * 60,
-    [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.IssuedAt],
-    300
-  );
+  // The OIDC options
+  lOIDC := TMVCOIDCOptions.Default;
+  lOIDC.OnUserAuthenticated := HandleOIDCUser;
+  lOIDC.OnAuthRequired := HandleAuthRequired;
+  lOIDC.Issuer := dotEnv.Env('OIDC_ISSUER', '');
+  lOIDC.ClientId := dotEnv.Env('OIDC_CLIENT_ID', '');
+  lOIDC.ClientSecret := dotEnv.Env('OIDC_CLIENT_SECRET', '');
+  lOIDC.RedirectUri := dotEnv.Env('BASE_URL', 'http://localhost:8080') + '/auth/callback';
+  lOIDC.JWTSecret := dotEnv.Env('JWT_SECRET', '');
+  lOIDC.PostLoginRedirectURL := '/dashboard';
+  lOIDC.PostLogoutRedirectURL := '/';
+  lOIDC.JWTExpirationMinutes := dotEnv.Env('JWT_EXPIRATION_HOURS', 8) * 60;
+  lOIDC.ClaimsToCheck := [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.IssuedAt];
 
   // Cookie settings
-  lOIDCMiddleware
-    .SetCookieName('oidc_jwks_session')
-    .SetCookieSecure(False)  // Set True for HTTPS in production
-    .SetBaseURL(dotEnv.Env('BASE_URL', 'http://localhost:8080'));
+  lOIDC.Cookie.Name := 'oidc_jwks_session';
+  lOIDC.Cookie.Secure := False;  // Set True for HTTPS in production
+  lOIDC.BaseURL := dotEnv.Env('BASE_URL', 'http://localhost:8080');
 
   // ---------------------------------------------------------------
   // JWKS SIGNATURE VERIFICATION (opt-in)
   // ---------------------------------------------------------------
-  // When enabled, the middleware verifies the cryptographic signature
+  // When enabled, the bundle verifies the cryptographic signature
   // of ID tokens against the OIDC provider's public keys.
   //
   // TMVCJWKSClient.CreateFromIssuer() does:
@@ -110,14 +103,13 @@ begin
   //   - OpenSSL DLLs (1.1.1+ or 3.x) in the application directory
   // ---------------------------------------------------------------
   if dotEnv.Env('OIDC_VERIFY_SIGNATURE', True) then
-    lOIDCMiddleware.SetJWKSProvider(
+    lOIDC.JWKSProvider :=
       TMVCJWKSClient.CreateFromIssuer(
         dotEnv.Env('OIDC_ISSUER', ''),
         3600  // Cache TTL: 1 hour
-      )
-    );
+      );
 
-  FEngine.AddMiddleware(lOIDCMiddleware);
+  FEngine.Use(OIDCAuthenticationBundle(lOIDC));
 end;
 
 procedure TOIDCJWKSSampleWebModule.HandleOIDCUser(

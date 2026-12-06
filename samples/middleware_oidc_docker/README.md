@@ -6,7 +6,7 @@ first-user-is-admin promotion.
 
 ## What this sample demonstrates
 
-- OIDC authentication via `MVCFramework.Middleware.OIDC`
+- OIDC authentication via the OIDC filter bundle (`MVCFramework.Filters.OIDC`)
 - Docker Compose deployment (application + PostgreSQL)
 - ActiveRecord user entity with automatic provisioning on first OIDC login
 - First user to log in becomes admin, subsequent users get viewer role

@@ -14,14 +14,14 @@ mode for your deployment.
 
 ```pascal
 uses
-  MVCFramework.Middleware.OIDC;  // only this
+  MVCFramework.Filters.OIDC;  // only this
 
-Engine.AddMiddleware(
-  UseOIDCAuthentication(OnUser, OnAuth, Issuer, ClientId, Secret, RedirectUri, JWTSecret)
-);
+// lOIDC := TMVCOIDCOptions.Default; then OnUserAuthenticated, OnAuthRequired,
+// Issuer, ClientId, ClientSecret, RedirectUri, JWTSecret
+Engine.Use(OIDCAuthenticationBundle(lOIDC));
 ```
 
-**How it works:** The middleware validates ID token *claims* (issuer, audience,
+**How it works:** The bundle validates ID token *claims* (issuer, audience,
 expiration, nonce) but does **not** verify the cryptographic signature. It
 trusts the token because it was received directly from the OIDC provider over
 TLS — the token never passes through the user's browser.
@@ -42,17 +42,14 @@ TLS — the token never passes through the user's browser.
 
 ```pascal
 uses
-  MVCFramework.Middleware.OIDC,
+  MVCFramework.Filters.OIDC,
   MVCFramework.OIDC.JWKS;       // <-- add this (requires TaurusTLS)
 
-Engine.AddMiddleware(
-  UseOIDCAuthentication(OnUser, OnAuth, Issuer, ClientId, Secret, RedirectUri, JWTSecret)
-    .SetJWKSProvider(
-      TMVCJWKSClient.CreateFromIssuer(Issuer))  // auto-discovers jwks_uri
-);
+lOIDC.JWKSProvider := TMVCJWKSClient.CreateFromIssuer(lOIDC.Issuer);  // auto-discovers jwks_uri
+Engine.Use(OIDCAuthenticationBundle(lOIDC));
 ```
 
-**How it works:** In addition to claims validation, the middleware:
+**How it works:** In addition to claims validation, the bundle:
 1. Fetches the provider's public keys from the `jwks_uri` endpoint
 2. Matches the key by `kid` (Key ID) from the token header
 3. Verifies the cryptographic signature (RS256, ES256, etc.)
@@ -76,8 +73,8 @@ Engine.AddMiddleware(
   (dmvcframeworkRT) |    IJWKSProvider    (JWKS abstraction)     |
                     |    THMACJWTSigner   (HS256/384/512)        |
                     |                                            |
-                    |  MVCFramework.Middleware.OIDC.pas          |
-                    |    TMVCOIDCAuthenticationMiddleware        |
+                    |  MVCFramework.Filters.OIDC.pas             |
+                    |    OIDCAuthenticationBundle                |
                     |    Accepts IJWKSProvider (optional)        |
                     |                                            |
                     +--------------------------------------------+
@@ -214,23 +211,22 @@ Provider.RefreshKeys;
 WriteLn(Provider.KeyCount);
 ```
 
-### Integration with OIDC Middleware
+### Integration with the OIDC bundle
 
 ```pascal
-UseOIDCAuthentication(
-  OnUserAuthenticated,
-  OnAuthRequired,
-  dotEnv.Env('OIDC_ISSUER', ''),
-  dotEnv.Env('OIDC_CLIENT_ID', ''),
-  dotEnv.Env('OIDC_CLIENT_SECRET', ''),
-  dotEnv.Env('BASE_URL', '') + '/auth/callback',
-  dotEnv.Env('JWT_SECRET', '')
-)
-.SetJWKSProvider(                                      // <-- enable verification
-  TMVCJWKSClient.CreateFromIssuer(
-    dotEnv.Env('OIDC_ISSUER', '')))
-.SetCookieSecure(True)                                 // HTTPS in production
-.SetBaseURL(dotEnv.Env('BASE_URL', ''));
+lOIDC := TMVCOIDCOptions.Default;
+lOIDC.OnUserAuthenticated := OnUserAuthenticated;
+lOIDC.OnAuthRequired := OnAuthRequired;
+lOIDC.Issuer := dotEnv.Env('OIDC_ISSUER', '');
+lOIDC.ClientId := dotEnv.Env('OIDC_CLIENT_ID', '');
+lOIDC.ClientSecret := dotEnv.Env('OIDC_CLIENT_SECRET', '');
+lOIDC.RedirectUri := dotEnv.Env('BASE_URL', '') + '/auth/callback';
+lOIDC.JWTSecret := dotEnv.Env('JWT_SECRET', '');
+lOIDC.JWKSProvider :=                                  // <-- enable verification
+  TMVCJWKSClient.CreateFromIssuer(lOIDC.Issuer);
+lOIDC.Cookie.Secure := True;                           // HTTPS in production
+lOIDC.BaseURL := dotEnv.Env('BASE_URL', '');
+Engine.Use(OIDCAuthenticationBundle(lOIDC));
 ```
 
 ## Security Notes

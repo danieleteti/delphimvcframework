@@ -40,11 +40,13 @@ uses
   MVCFramework.Commons,
   MVCFramework.DotEnv,
   MVCFramework.JWT,
-  MVCFramework.Middleware.OIDC,
+  MVCFramework.Filters.OIDC,
   MVCFramework.View.Renderers.TemplatePro,
   HomeControllerU;
 
 procedure TOIDCSampleWebModule.WebModuleCreate(Sender: TObject);
+var
+  lOIDC: TMVCOIDCOptions;
 begin
   FEngine := TMVCEngine.Create(Self,
     procedure(Config: TMVCConfig)
@@ -58,29 +60,22 @@ begin
   FEngine.SetViewEngine(TMVCTemplateProViewEngine);
   FEngine.AddController(THomeController);
 
-  FEngine.AddMiddleware(
-    UseOIDCAuthentication(
-      HandleOIDCUser,
-      HandleAuthRequired,
-      dotEnv.Env('OIDC_ISSUER', ''),
-      dotEnv.Env('OIDC_CLIENT_ID', ''),
-      dotEnv.Env('OIDC_CLIENT_SECRET', ''),
-      dotEnv.Env('BASE_URL', 'http://localhost:8080') + '/auth/callback',
-      dotEnv.Env('JWT_SECRET', ''),
-      '/auth/login',
-      '/auth/callback',
-      '/auth/logout',
-      '/dashboard',
-      '/',
-      'openid email profile',
-      dotEnv.Env('JWT_EXPIRATION_HOURS', 8) * 60,
-      [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.IssuedAt],
-      300
-    )
-    .SetCookieName('oidc_sample_session')
-    .SetCookieSecure(False)
-    .SetBaseURL(dotEnv.Env('BASE_URL', 'http://localhost:8080'))
-  );
+  lOIDC := TMVCOIDCOptions.Default;
+  lOIDC.OnUserAuthenticated := HandleOIDCUser;
+  lOIDC.OnAuthRequired := HandleAuthRequired;
+  lOIDC.Issuer := dotEnv.Env('OIDC_ISSUER', '');
+  lOIDC.ClientId := dotEnv.Env('OIDC_CLIENT_ID', '');
+  lOIDC.ClientSecret := dotEnv.Env('OIDC_CLIENT_SECRET', '');
+  lOIDC.RedirectUri := dotEnv.Env('BASE_URL', 'http://localhost:8080') + '/auth/callback';
+  lOIDC.JWTSecret := dotEnv.Env('JWT_SECRET', '');
+  lOIDC.PostLoginRedirectURL := '/dashboard';
+  lOIDC.PostLogoutRedirectURL := '/';
+  lOIDC.JWTExpirationMinutes := dotEnv.Env('JWT_EXPIRATION_HOURS', 8) * 60;
+  lOIDC.ClaimsToCheck := [TJWTCheckableClaim.ExpirationTime, TJWTCheckableClaim.IssuedAt];
+  lOIDC.Cookie.Name := 'oidc_sample_session';
+  lOIDC.Cookie.Secure := False; // plain http on localhost
+  lOIDC.BaseURL := dotEnv.Env('BASE_URL', 'http://localhost:8080');
+  FEngine.Use(OIDCAuthenticationBundle(lOIDC));
 end;
 
 procedure TOIDCSampleWebModule.HandleOIDCUser(

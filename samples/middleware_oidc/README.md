@@ -1,13 +1,13 @@
 # OIDC Middleware Sample
 
 Minimal DMVCFramework application demonstrating OpenID Connect authentication
-using `MVCFramework.Middleware.OIDC`.
+using the OIDC filter bundle (`MVCFramework.Filters.OIDC`).
 
 ## What this sample shows
 
-- Configuring the OIDC middleware via `UseOIDCAuthentication`
-- Customizing cookie settings with fluent setters (`.SetCookieName`, `.SetCookieSecure`)
-- Proper OIDC logout via `.SetBaseURL` (redirects to provider's end-session endpoint)
+- Configuring OIDC with `TMVCOIDCOptions` and `Engine.Use(OIDCAuthenticationBundle(...))`
+- Customizing cookie settings (`Cookie.Name`, `Cookie.Secure`)
+- Proper OIDC logout via `BaseURL` (redirects to provider's end-session endpoint)
 - Implementing `HandleOIDCUser` to extract claims into session data
 - Implementing `HandleAuthRequired` to make specific actions public
 - Accessing session data in controllers via `Context.LoggedUser.CustomData`
@@ -50,7 +50,7 @@ using `MVCFramework.Middleware.OIDC`.
 ## Notes
 
 - The session cookie has `Secure=False` for local HTTP development.
-  Set `.SetCookieSecure(True)` when deploying behind HTTPS.
+  Set `Cookie.Secure := True` when deploying behind HTTPS.
 - No database is used. The `HandleOIDCUser` callback stores claims in the
-  in-memory session only. For production use, add `TMVCActiveRecordMiddleware`
-  before the OIDC middleware and look up/create users in the callback.
+  in-memory session only. For production use, register `ActiveRecordHTTPFilter`
+  before the OIDC bundle and look up/create users in the callback.
