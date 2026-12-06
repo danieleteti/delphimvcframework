@@ -45,7 +45,7 @@ type
     FMaxTokens: Integer;
     FRefillRate: Double; // Tokens per second
     FTokens: Double;
-    FLastRefill: TDateTime;
+    FLastRefill: Int64; // TStopwatch.GetTimeStamp, monotonic
     FLock: TCriticalSection;
     procedure Refill;
   public
@@ -58,7 +58,10 @@ type
     destructor Destroy; override;
 
     /// <summary>
-    /// Attempts to consume tokens
+    /// Attempts to consume tokens.
+    /// A request larger than the whole bucket (AMaxTokens) would never fit, so it is
+    /// accepted when the bucket is full and the excess becomes a debt (negative
+    /// tokens) that the refill pays back: the sustained rate still holds.
     /// </summary>
     /// <param name="ATokens">Number of tokens to consume (default: 1)</param>
     /// <returns>True if tokens were available and consumed, False otherwise</returns>
@@ -109,7 +112,8 @@ type
 implementation
 
 uses
-  System.Math;
+  System.Math,
+  System.Diagnostics;
 
 { TMVCWebSocketRateLimiter }
 
@@ -119,7 +123,7 @@ begin
   FMaxTokens := AMaxTokens;
   FRefillRate := ARefillRate;
   FTokens := AMaxTokens;
-  FLastRefill := Now;
+  FLastRefill := TStopwatch.GetTimeStamp;
   FLock := TCriticalSection.Create;
 end;
 
@@ -131,18 +135,14 @@ end;
 
 procedure TMVCWebSocketRateLimiter.Refill;
 var
-  CurrentTime: TDateTime;
-  ElapsedSeconds: Double;
-  TokensToAdd: Double;
+  CurrentTime: Int64;
 begin
-  CurrentTime := Now;
-  ElapsedSeconds := SecondsBetween(CurrentTime, FLastRefill);
-
-  if ElapsedSeconds > 0 then
+  // Timestamp ticks, not SecondsBetween: whole seconds dropped the fraction at every
+  // refill, so a client at exactly the sustained rate drained the bucket over time
+  CurrentTime := TStopwatch.GetTimeStamp;
+  if CurrentTime > FLastRefill then
   begin
-    // Calculate tokens to add based on elapsed time
-    TokensToAdd := FRefillRate * ElapsedSeconds;
-    FTokens := Min(FMaxTokens, FTokens + TokensToAdd);
+    FTokens := Min(FMaxTokens, FTokens + FRefillRate * (CurrentTime - FLastRefill) / TStopwatch.Frequency);
     FLastRefill := CurrentTime;
   end;
 end;
@@ -153,7 +153,7 @@ begin
   try
     Refill;
 
-    if FTokens >= ATokens then
+    if FTokens >= Min(ATokens, FMaxTokens) then // see the overdraft note in the interface
     begin
       FTokens := FTokens - ATokens;
       Result := True;
@@ -170,7 +170,7 @@ begin
   FLock.Enter;
   try
     FTokens := FMaxTokens;
-    FLastRefill := Now;
+    FLastRefill := TStopwatch.GetTimeStamp;
   finally
     FLock.Leave;
   end;

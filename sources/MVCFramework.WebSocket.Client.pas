@@ -638,7 +638,21 @@ begin
           if Assigned(FOnDisconnect) then
             FOnDisconnect(Self, CloseCode, CloseReason);
 
-          Disconnect;
+          // Not Disconnect: it joins the receive thread, and this IS the receive
+          // thread, so a close sent by the server hung the client forever.
+          FLock.Enter;
+          try
+            try
+              TMVCWebSocketFrameParser.WriteFrame(FTCPClient.IOHandler,
+                TMVCWebSocketFrameParser.CreateCloseFrame(TMVCWebSocketCloseCode.NormalClosure, '', True));
+              FTCPClient.Disconnect;
+            except
+              // the server may already have closed the socket
+            end;
+            FConnected := False;
+          finally
+            FLock.Leave;
+          end;
           Break;
         end;
 

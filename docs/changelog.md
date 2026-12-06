@@ -1632,6 +1632,36 @@ Idle connected clients are not affected. A connection that fails the handshake
 or breaks the protocol is now closed; before, Indy re-entered the handshake on
 the same socket.
 
+**WebSocket server: inbound rate limit per connection, on by default**
+
+The limit documented as "30 messages and 100 KB per second" lived on
+`TMVCWebSocketConnectionManager`, which `TMVCWebSocketServer` never used, and it
+counted outgoing sends: a client could flood the server with no limit at all.
+`TMVCWebSocketServer` now limits what each client sends, with two new properties:
+
+| Property | Default |
+|---|---|
+| `MaxMessagesPerSecond` | 30 frames/s, bursts up to 60 |
+| `MaxBytesPerSecond` | 102400 (100 KB/s), bursts up to 200 KB |
+
+Every frame counts except Close (Ping too: each one makes the server write a Pong).
+A client over the limit gets a Close frame with **1008 Policy Violation**, the event
+is logged (`OnLog` and `LogW`), its remaining frames are not delivered, and
+`OnClientDisconnect` runs as usual. A single frame larger than the byte burst (up to
+`MaxPayloadLength`) is accepted when the budget is full and leaves a debt: the client
+must then stay quiet until the refill pays it back. The values are read when a client
+connects. **Behaviour change:** a client that legitimately sends faster (a bulk
+upload, a high-rate telemetry feed) must be given a higher limit, or the limit
+disabled with `MaxMessagesPerSecond := 0` (or `MaxBytesPerSecond := 0`) before
+`Active := True`.
+
+Fixed with it: the token bucket of `MVCFramework.WebSocket.RateLimiter` refilled
+in whole seconds and dropped the fraction each time, so a client at exactly the
+sustained rate was slowly drained; it refills by the millisecond now, and a request
+larger than the bucket is no longer refused forever. `TMVCWebSocketClient` hung for
+good when the server closed the connection (its receive thread waited for itself);
+it now answers the Close and lets go.
+
 **Response splitting, blocklist bypass, internal messages**
 
 - A reason phrase carrying CR/LF (`ResponseStatus(200, 'OK ' + SomeInput)`,

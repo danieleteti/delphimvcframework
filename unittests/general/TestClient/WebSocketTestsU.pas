@@ -30,8 +30,11 @@ uses
   DUnitX.TestFramework,
   System.SysUtils,
   System.Classes,
+  System.SyncObjs,
   MVCFramework.WebSocket,
-  MVCFramework.WebSocket.RateLimiter;
+  MVCFramework.WebSocket.RateLimiter,
+  MVCFramework.WebSocket.Server,
+  MVCFramework.WebSocket.Client;
 
 type
   [TestFixture]
@@ -83,6 +86,39 @@ type
     procedure TestTokenBucketBurst;
     [Test]
     procedure TestConnectionRateLimiter;
+    [Test]
+    procedure TestRequestLargerThanBucketPassesWhenFullAndLeavesDebt;
+  end;
+
+  /// Inbound per-connection rate limit of TMVCWebSocketServer, over a real socket.
+  [TestFixture]
+  TTestWebSocketServerRateLimit = class
+  private
+    fServer: TMVCWebSocketServer;
+    fClient: TMVCWebSocketClient;
+    fReceived: Integer;          // messages the server delivered to OnMessage/OnBinaryData
+    fServerDisconnects: Integer; // OnClientDisconnect calls
+    fCloseCode: Integer;         // first close code the client got, -1 = none
+    fClosed: TEvent;
+    procedure ClientDisconnected(Sender: TMVCWebSocketClient; ACode: TMVCWebSocketCloseCode;
+      const AReason: string);
+    procedure StartServer;
+    procedure ConnectClient;
+    function SendBurst(ACount: Integer): Integer;
+    function WaitFor(var ACounter: Integer; AValue, ATimeoutMs: Integer): Boolean;
+  public
+    [Setup]
+    procedure Setup;
+    [TearDown]
+    procedure TearDown;
+    [Test]
+    procedure TestBurstOverLimitIsClosedWith1008;
+    [Test]
+    procedure TestTrafficUnderLimitIsNotClosed;
+    [Test]
+    procedure TestMessageLargerThanByteBucketIsAcceptedOnce;
+    [Test]
+    procedure TestZeroDisablesTheLimit;
   end;
 
   [TestFixture]
@@ -101,10 +137,10 @@ implementation
 uses
   System.NetEncoding,
   System.DateUtils,
+  System.Diagnostics,
   IdGlobal,
   IdIOHandlerStream,
-  MVCFramework.Commons,
-  MVCFramework.WebSocket.Server;
+  MVCFramework.Commons;
 
 /// Builds an Indy IO handler that "receives" exactly the given bytes, so
 /// TMVCWebSocketFrameParser.ParseFrame can be exercised without a socket.
@@ -564,6 +600,168 @@ begin
   end;
 end;
 
+procedure TTestWebSocketRateLimiter.TestRequestLargerThanBucketPassesWhenFullAndLeavesDebt;
+var
+  lLimiter: TMVCWebSocketRateLimiter;
+begin
+  // A request bigger than the whole bucket could never be satisfied: it would be
+  // refused forever. It passes when the bucket is full and the debt is paid by refill.
+  lLimiter := TMVCWebSocketRateLimiter.Create(10, 5.0);
+  try
+    Assert.IsTrue(lLimiter.TryConsume(25), 'a full bucket must accept a request larger than its capacity');
+    Assert.IsFalse(lLimiter.TryConsume(1), 'the overdraft must be paid back before anything else passes');
+    Assert.IsTrue(lLimiter.GetAvailableTokens < 0, 'the overdraft is a debt');
+  finally
+    lLimiter.Free;
+  end;
+end;
+
+{ TTestWebSocketServerRateLimit }
+
+procedure TTestWebSocketServerRateLimit.Setup;
+begin
+  fServer := nil;
+  fClient := nil;
+  fReceived := 0;
+  fServerDisconnects := 0;
+  fCloseCode := -1;
+  fClosed := TEvent.Create(nil, True, False, '');
+end;
+
+procedure TTestWebSocketServerRateLimit.TearDown;
+begin
+  fClient.Free;
+  if Assigned(fServer) then
+    fServer.Active := False;
+  fServer.Free;
+  fClosed.Free;
+end;
+
+procedure TTestWebSocketServerRateLimit.ClientDisconnected(Sender: TMVCWebSocketClient;
+  ACode: TMVCWebSocketCloseCode; const AReason: string);
+begin
+  // the first code wins: the client's own Disconnect in TearDown reports 1000 too
+  TInterlocked.CompareExchange(fCloseCode, Ord(ACode), -1);
+  fClosed.SetEvent;
+end;
+
+procedure TTestWebSocketServerRateLimit.StartServer;
+begin
+  fServer := TMVCWebSocketServer.Create(0); // 0: the OS picks a free port
+  fServer.OnMessage :=
+    procedure(AClient: TWebSocketClient; const AMessage: string)
+    begin
+      TInterlocked.Increment(fReceived);
+    end;
+  fServer.OnBinaryData :=
+    procedure(AClient: TWebSocketClient; const AData: TBytes)
+    begin
+      TInterlocked.Increment(fReceived);
+    end;
+  fServer.OnClientDisconnect :=
+    procedure(AClient: TWebSocketClient)
+    begin
+      TInterlocked.Increment(fServerDisconnects);
+    end;
+end;
+
+procedure TTestWebSocketServerRateLimit.ConnectClient;
+begin
+  fServer.Active := True;
+  fClient := TMVCWebSocketClient.Create(Format('ws://127.0.0.1:%d/', [fServer.Bindings[0].Port]));
+  fClient.OnDisconnect := ClientDisconnected;
+  fClient.Connect;
+end;
+
+function TTestWebSocketServerRateLimit.SendBurst(ACount: Integer): Integer;
+var
+  I: Integer;
+begin
+  for I := 1 to ACount do
+  begin
+    try
+      fClient.SendText('message ' + I.ToString);
+    except
+      Exit(I - 1); // the server closed the connection
+    end;
+  end;
+  Result := ACount;
+end;
+
+function TTestWebSocketServerRateLimit.WaitFor(var ACounter: Integer; AValue, ATimeoutMs: Integer): Boolean;
+var
+  lWait: TStopwatch;
+begin
+  lWait := TStopwatch.StartNew;
+  while (TInterlocked.CompareExchange(ACounter, 0, 0) < AValue) and (lWait.ElapsedMilliseconds < ATimeoutMs) do
+    Sleep(20);
+  Result := TInterlocked.CompareExchange(ACounter, 0, 0) >= AValue;
+end;
+
+procedure TTestWebSocketServerRateLimit.TestBurstOverLimitIsClosedWith1008;
+var
+  lDelivered: Integer;
+begin
+  StartServer;
+  Assert.AreEqual(30, fServer.MaxMessagesPerSecond, 'on by default');
+  Assert.AreEqual(102400, fServer.MaxBytesPerSecond, 'on by default');
+  ConnectClient; // burst of 60 messages
+  SendBurst(200);
+  Assert.AreEqual(TWaitResult.wrSignaled, fClosed.WaitFor(5000), 'the server must close a flooding client');
+  Assert.AreEqual(Ord(TMVCWebSocketCloseCode.PolicyViolation), fCloseCode, 'close code');
+  Assert.IsTrue(WaitFor(fServerDisconnects, 1, 5000), 'OnClientDisconnect must still run');
+  lDelivered := TInterlocked.CompareExchange(fReceived, 0, 0);
+  Assert.IsTrue((lDelivered >= 60) and (lDelivered <= 70),
+    Format('the burst of 60 is delivered, then nothing: got %d', [lDelivered]));
+  Sleep(300);
+  Assert.AreEqual(lDelivered, TInterlocked.CompareExchange(fReceived, 0, 0), 'nothing is delivered after the close');
+end;
+
+procedure TTestWebSocketServerRateLimit.TestTrafficUnderLimitIsNotClosed;
+var
+  I: Integer;
+begin
+  StartServer;
+  ConnectClient;
+  for I := 1 to 40 do // 20 messages/s for 2 s: under the sustained rate of 30
+  begin
+    fClient.SendText('message ' + I.ToString);
+    Sleep(50);
+  end;
+  Assert.IsTrue(WaitFor(fReceived, 40, 3000), Format('all 40 delivered, got %d', [fReceived]));
+  Assert.AreEqual(-1, fCloseCode, 'the client must not be closed');
+  Assert.IsTrue(fClient.IsConnected);
+end;
+
+procedure TTestWebSocketServerRateLimit.TestMessageLargerThanByteBucketIsAcceptedOnce;
+var
+  lBig: TBytes;
+begin
+  StartServer; // defaults: 100 KB/s, burst of 200 KB
+  ConnectClient;
+  SetLength(lBig, 500 * 1024); // larger than the whole byte bucket
+  FillChar(lBig[0], Length(lBig), Ord('x'));
+  fClient.SendBinary(lBig);
+  Assert.IsTrue(WaitFor(fReceived, 1, 5000), 'a message larger than the bucket must not be refused forever');
+  Sleep(200);
+  Assert.AreEqual(-1, fCloseCode, 'the oversized message itself is accepted');
+  // it left a debt of ~300 KB, ~3 s at 100 KB/s: the next message exceeds the rate
+  SendBurst(1);
+  Assert.AreEqual(TWaitResult.wrSignaled, fClosed.WaitFor(5000), 'the debt must be enforced');
+  Assert.AreEqual(Ord(TMVCWebSocketCloseCode.PolicyViolation), fCloseCode, 'close code');
+  Assert.AreEqual(1, TInterlocked.CompareExchange(fReceived, 0, 0), 'the second message is not delivered');
+end;
+
+procedure TTestWebSocketServerRateLimit.TestZeroDisablesTheLimit;
+begin
+  StartServer;
+  fServer.MaxMessagesPerSecond := 0;
+  ConnectClient;
+  Assert.AreEqual(200, SendBurst(200), 'no send may fail');
+  Assert.IsTrue(WaitFor(fReceived, 200, 5000), Format('all 200 delivered, got %d', [fReceived]));
+  Assert.AreEqual(-1, fCloseCode, 'the client must not be closed');
+end;
+
 { TTestWebSocketHandshakeHeaders }
 
 // Builds a client without a connection: RealClientIP then falls back to an empty
@@ -641,5 +839,6 @@ initialization
   TDUnitX.RegisterTestFixture(TTestWebSocketHandshake);
   TDUnitX.RegisterTestFixture(TTestWebSocketRateLimiter);
   TDUnitX.RegisterTestFixture(TTestWebSocketHandshakeHeaders);
+  TDUnitX.RegisterTestFixture(TTestWebSocketServerRateLimit);
 
 end.

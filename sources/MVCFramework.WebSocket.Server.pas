@@ -36,7 +36,8 @@ uses
   IdTCPServer,
   IdIOHandler,
   IdGlobal,
-  MVCFramework.WebSocket;
+  MVCFramework.WebSocket,
+  MVCFramework.WebSocket.RateLimiter;
 
 const
   /// <summary>Default upper bound for a single incoming frame payload (16 MB)</summary>
@@ -47,6 +48,10 @@ const
   DEFAULT_MAX_HANDSHAKE_HEADERS = 64;
   /// <summary>Default read timeout while reading a frame that has already started (ms)</summary>
   DEFAULT_FRAME_READ_TIMEOUT_MS = 30000;
+  /// <summary>Default inbound rate limit per connection: frames per second (burst 2x)</summary>
+  DEFAULT_MAX_MESSAGES_PER_SECOND = 30;
+  /// <summary>Default inbound rate limit per connection: payload bytes per second (burst 2x)</summary>
+  DEFAULT_MAX_BYTES_PER_SECOND = 102400;
 
 type
   /// <summary>
@@ -97,6 +102,7 @@ type
     FPeriodicInterval: Integer;
     FServer: TMVCWebSocketServer;
     FHandshakeHeaders: TStrings; // owned - HTTP headers of the upgrade request
+    FRateLimiter: TMVCConnectionRateLimiter; // owned - inbound rate limit, nil = disabled
     function GetConnectedUsersCount: Integer;
   public
     constructor Create(AContext: TIdContext; const AClientId: string; AServer: TMVCWebSocketServer;
@@ -226,9 +232,12 @@ type
     FHandshakeTimeoutMs: Integer;
     FMaxHandshakeHeaders: Integer;
     FFrameReadTimeoutMs: Integer;
+    FMaxMessagesPerSecond: Integer;
+    FMaxBytesPerSecond: Integer;
     procedure OnExecuteEvent(AContext: TIdContext);
     function PerformHandshake(AContext: TIdContext; out AClientId: string; out AHeaders: TStringList): Boolean;
     procedure ProcessFrames(AClient: TWebSocketClient);
+    procedure CloseForRateLimit(AClient: TWebSocketClient);
     function GetClientCount: Integer;
   protected
     procedure DoLog(const AMessage: string); virtual;
@@ -291,6 +300,24 @@ type
     property FrameReadTimeoutMs: Integer read FFrameReadTimeoutMs write FFrameReadTimeoutMs;
 
     /// <summary>
+    /// Inbound rate limit per connection: frames per second the client may send
+    /// (default DEFAULT_MAX_MESSAGES_PER_SECOND = 30, bursts up to 2x). Every frame
+    /// counts except Close (Ping and Pong count too). A client over the limit is closed
+    /// with 1008 Policy Violation. 0 here or in MaxBytesPerSecond disables the limit.
+    /// Read when a client connects: a change applies to connections opened afterwards.
+    /// </summary>
+    property MaxMessagesPerSecond: Integer read FMaxMessagesPerSecond write FMaxMessagesPerSecond;
+
+    /// <summary>
+    /// Inbound rate limit per connection: payload bytes per second
+    /// (default DEFAULT_MAX_BYTES_PER_SECOND = 100 KB, bursts up to 2x). A single frame
+    /// larger than the burst is accepted when the budget is full and leaves a debt, so
+    /// the client must then stay quiet until the refill pays it back.
+    /// 0 here or in MaxMessagesPerSecond disables the limit.
+    /// </summary>
+    property MaxBytesPerSecond: Integer read FMaxBytesPerSecond write FMaxBytesPerSecond;
+
+    /// <summary>
     /// Broadcast text message to all connected clients (optionally exclude one)
     /// </summary>
     procedure BroadcastText(const AMessage: string; AExcludeClient: TWebSocketClient = nil);
@@ -341,7 +368,9 @@ implementation
 uses
   System.DateUtils,
   System.Math,
-  MVCFramework.Commons;
+  System.Diagnostics,
+  MVCFramework.Commons,
+  MVCFramework.Logger;
 
 { TWebSocketClient }
 
@@ -369,6 +398,7 @@ end;
 destructor TWebSocketClient.Destroy;
 begin
   FHandshakeHeaders.Free;
+  FRateLimiter.Free;
   if FOwnsData and Assigned(FData) then
     FData.Free;
   inherited;
@@ -533,6 +563,8 @@ begin
   FHandshakeTimeoutMs := DEFAULT_HANDSHAKE_TIMEOUT_MS;
   FMaxHandshakeHeaders := DEFAULT_MAX_HANDSHAKE_HEADERS;
   FFrameReadTimeoutMs := DEFAULT_FRAME_READ_TIMEOUT_MS;
+  FMaxMessagesPerSecond := DEFAULT_MAX_MESSAGES_PER_SECOND;
+  FMaxBytesPerSecond := DEFAULT_MAX_BYTES_PER_SECOND;
 end;
 
 destructor TMVCWebSocketServer.Destroy;
@@ -752,6 +784,15 @@ begin
         // Read frame (server side, expecting masked frames from client)
         LFrame := TMVCWebSocketFrameParser.ParseFrame(LIOHandler, True, FMaxPayloadLength);
 
+        // Close does not count: it ends the connection anyway. Ping does, since each one
+        // makes the server write a Pong.
+        if (LFrame.Opcode <> TMVCWebSocketOpcode.Close) and Assigned(AClient.FRateLimiter) and
+          not AClient.FRateLimiter.RecordMessage(Length(LFrame.Payload)) then
+        begin
+          CloseForRateLimit(AClient);
+          Break;
+        end;
+
         case LFrame.Opcode of
           TMVCWebSocketOpcode.Text:
           begin
@@ -814,6 +855,34 @@ begin
   end;
 end;
 
+procedure TMVCWebSocketServer.CloseForRateLimit(AClient: TWebSocketClient);
+var
+  LIOHandler: TIdIOHandler;
+  LMessage: string;
+  LWait: TStopwatch;
+begin
+  LMessage := Format('WebSocket client %s exceeded the inbound rate limit: closing with 1008 Policy Violation',
+    [AClient.ClientId]);
+  DoLog(LMessage);
+  LogW(LMessage);
+  LIOHandler := AClient.Context.Connection.IOHandler;
+  TMVCWebSocketFrameParser.WriteFrame(LIOHandler,
+    TMVCWebSocketFrameParser.CreateCloseFrame(TMVCWebSocketCloseCode.PolicyViolation, 'Rate limit exceeded'));
+  // Discard input until the client answers the Close by closing its side (2 s at most):
+  // a socket closed with unread input sends RST, which can destroy the Close frame
+  // before the client reads it, and the client would see a reset instead of 1008.
+  LWait := TStopwatch.StartNew;
+  try
+    while (LWait.ElapsedMilliseconds < 2000) and not LIOHandler.ClosedGracefully do
+    begin
+      LIOHandler.InputBuffer.Clear;
+      LIOHandler.CheckForDataOnSource(100);
+    end;
+  except
+    // the peer is already gone: nothing left to wait for
+  end;
+end;
+
 procedure TMVCWebSocketServer.OnExecuteEvent(AContext: TIdContext);
 var
   LClientId: string;
@@ -834,6 +903,10 @@ begin
         LHandshakeHeaders.Free;
         raise;
       end;
+
+      // Inbound rate limit, read now: a change applies to the connections opened afterwards
+      if (FMaxMessagesPerSecond > 0) and (FMaxBytesPerSecond > 0) then
+        LClient.FRateLimiter := TMVCConnectionRateLimiter.Create(LClientId, FMaxMessagesPerSecond, FMaxBytesPerSecond);
 
       // Add to clients list
       FClientsLock.Enter;
