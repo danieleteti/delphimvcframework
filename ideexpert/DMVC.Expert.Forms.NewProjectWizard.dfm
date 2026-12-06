@@ -1044,12 +1044,11 @@ object frmDMVCNewProject: TfrmDMVCNewProject
         object lblAppenderHint: TLabel
           Left = 14
           Top = 20
-          Width = 663
-          Height = 13
+          Width = 560
+          Height = 15
           Caption = 
-            'Select which LoggerPro appenders the generated LoggerConfig unit' +
-            ' should wire (Fluent profile) or include in loggerpro.json (JSON' +
-            ' profile).'
+            'Appenders wired in BootConfigU.pas (Code profile) or written to ' +
+            'loggerpro.json (JSON config file profile).'
           Font.Charset = DEFAULT_CHARSET
           Font.Color = clGrayText
           Font.Height = -12
