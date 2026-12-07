@@ -5,16 +5,6 @@ All notable changes to DelphiMVCFramework will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Fixed
-
-- IDE wizard, Project Manager dialogs (New REST Controller, New Service, Add Database
-  Connection and the other items of the DMVCFramework submenu): on a monitor at 200%
-  they opened twice their size, because they were laid out at the monitor PPI and the
-  VCL scaled them again. Their wrapped hint was also clipped, because text height does
-  not scale linearly. Verified in Delphi 12 Athens and 13 Florence at 100% and 200%.
-
 ## [3.5.0-silicon] - Current Stable (2026-12-07)
 
 ### ⚠ BREAKING CHANGES
@@ -1782,6 +1772,11 @@ it now answers the Close and lets go.
 
 ### Fixed
 
+- **IDE wizard: the Project Manager dialogs opened twice their size on a 200% monitor**
+  (New REST Controller, New Service, Add Database Connection and the other items of the
+  DMVCFramework submenu): they were laid out at the monitor PPI and the VCL scaled them
+  again. Their wrapped hint was also clipped, because text height does not scale
+  linearly. Verified in Delphi 12 Athens and 13 Florence at 100% and 200%.
 - **An entity with an integer partition (`[MVCPartition('rating=(integer)1')]`) could not be inserted on
   PostgreSQL** ("column "rating" is of type integer but expression is of type character varying"):
   the partition value was bound as a string since 3.4.3. It is bound as an integer again; SQLite,
