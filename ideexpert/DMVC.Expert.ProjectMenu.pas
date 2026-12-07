@@ -409,25 +409,6 @@ begin
       ServiceRegistrationLine('AContainer', AUnit.TypeName, AInterfaceName));
 end;
 
-{ The height a word-wrapped label needs for ACaption at AWidth pixels: the hints differ in
-  length, and a fixed height clipped the longest one (New REST controller) }
-function WrappedTextHeight(AFont: TFont; const ACaption: string; AWidth: Integer): Integer;
-var
-  lBitmap: TBitmap;
-  lRect: TRect;
-begin
-  lBitmap := TBitmap.Create;
-  try
-    lBitmap.Canvas.Font.Assign(AFont);
-    lRect := Rect(0, 0, AWidth, 0);
-    DrawText(lBitmap.Canvas.Handle, PChar(ACaption), Length(ACaption), lRect,
-      DT_CALCRECT or DT_WORDBREAK or DT_NOPREFIX);
-    Result := lRect.Bottom;
-  finally
-    lBitmap.Free;
-  end;
-end;
-
 procedure NewRestControllerAction(const AProject: IOTAProject);
 var
   lName, lResource, lModel, lModelUnit: string;
@@ -476,12 +457,11 @@ var
     lLabel.Parent := lForm;
     lLabel.Caption := ACaption;
     lLabel.WordWrap := AWrap;
-    lLabel.AutoSize := False; // AutoSize does not measure before the form has a handle
-    if AWrap then
-      lLabel.SetBounds(S(16), lTop, S(368), Max(S(AHeight), WrappedTextHeight(lForm.Font, ACaption, S(368))))
-    else
-      lLabel.SetBounds(S(16), lTop, S(368), S(AHeight));
-    lTop := lLabel.Top + lLabel.Height + S(4);
+    lLabel.AutoSize := False;
+    lLabel.SetBounds(S(16), lTop, S(368), S(AHeight));
+    // a wrapped hint measures itself now and again when the form is rescaled: text height does not scale linearly
+    lLabel.AutoSize := AWrap;
+    lTop := lLabel.Top + Max(lLabel.Height, S(AHeight)) + S(4);
   end;
 
   procedure AddButton(const ACaption: string; ALeft: Integer; AResult: TModalResult; ADefault: Boolean);
@@ -500,7 +480,8 @@ var
 begin
   lForm := TForm.CreateNew(nil);
   try
-    lPPI := Screen.MonitorFromPoint(Mouse.CursorPos).PixelsPerInch;
+    // VCL rescales from CurrentPPI when the window lands on its monitor: laying out at the monitor PPI scaled twice
+    lPPI := lForm.CurrentPPI;
     lForm.Caption := ATitle;
     lForm.BorderStyle := bsDialog;
     lForm.Position := poScreenCenter;
@@ -889,13 +870,11 @@ var
     Result.Parent := Self;
     Result.Caption := ACaption;
     Result.WordWrap := AWrap;
-    // AutoSize does not measure before the form has a handle: fixed heights
     Result.AutoSize := False;
-    if AWrap then
-      Result.SetBounds(S(16), lTop, S(AWidth), Max(S(16), WrappedTextHeight(Font, ACaption, S(AWidth))))
-    else
-      Result.SetBounds(S(16), lTop, S(AWidth), S(16));
-    lTop := Result.Top + Result.Height + S(4);
+    Result.SetBounds(S(16), lTop, S(AWidth), S(16));
+    // a wrapped hint measures itself now and again when the form is rescaled: text height does not scale linearly
+    Result.AutoSize := AWrap;
+    lTop := Result.Top + Max(Result.Height, S(16)) + S(4);
   end;
 
   function AddEdit: TEdit;
@@ -917,7 +896,8 @@ var
 
 begin
   inherited CreateNew(nil);
-  lPPI := Screen.MonitorFromPoint(Mouse.CursorPos).PixelsPerInch;
+  // VCL rescales from CurrentPPI when the window lands on its monitor: laying out at the monitor PPI scaled twice
+  lPPI := CurrentPPI;
   fViewMode := AViewMode;
   fWithModel := AWithModel;
   fWithResource := AWithResource and not AViewMode;

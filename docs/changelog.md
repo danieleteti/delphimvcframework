@@ -5,6 +5,16 @@ All notable changes to DelphiMVCFramework will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- IDE wizard, Project Manager dialogs (New REST Controller, New Service, Add Database
+  Connection and the other items of the DMVCFramework submenu): on a monitor at 200%
+  they opened twice their size, because they were laid out at the monitor PPI and the
+  VCL scaled them again. Their wrapped hint was also clipped, because text height does
+  not scale linearly. Verified in Delphi 12 Athens and 13 Florence at 100% and 200%.
+
 ## [3.5.0-silicon] - Current Stable (2026-12-07)
 
 ### ⚠ BREAKING CHANGES
