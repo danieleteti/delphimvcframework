@@ -10,6 +10,7 @@
     - [💾 **Data Access & ORM**](#-data-access--orm)
     - [🌐 **Web & API Features**](#-web--api-features)
     - [📊 **Data Serialization**](#-data-serialization)
+    - [🤖 **AI-Ready Projects**](#-ai-ready-projects)
     - [🛠️ **Development & Deployment**](#-development--deployment)
   - [🖥️ **Platform Support**](#-platform-support)
     - [Delphi Versions](#delphi-versions)
@@ -38,17 +39,19 @@
 [![Ask DeepWiki](https://img.shields.io/badge/Ask-DeepWiki-blue)](https://deepwiki.com/danieleteti/delphimvcframework)
 [![Mentioned in Awesome](https://awesome.re/mentioned-badge.svg)](https://github.com/Fr0sT-Brutal/awesome-pascal)
 
-[![stable](https://img.shields.io/badge/stable-dmvcframework--3.4.3--aluminium-blue)](https://github.com/danieleteti/delphimvcframework/releases/tag/v3.4.3-aluminium)
-[![release candidate](https://img.shields.io/badge/release%20candidate-dmvcframework--3.5.0--silicon--rc13-orange)](https://github.com/danieleteti/delphimvcframework/releases/tag/v3.5.0-silicon-rc13)
+[![stable](https://img.shields.io/badge/stable-dmvcframework--3.5.0--silicon-blue)](https://github.com/danieleteti/delphimvcframework/releases/tag/v3.5.0-silicon)
 
 **The most popular Delphi RESTful framework on GitHub**
 
-DelphiMVCFramework is a powerful, open-source framework for building RESTful services, JSON-RPC APIs, and web applications with Object Pascal. It provides a complete MVC architecture with built-in ORM, authentication, TLS 1.3 support and extensive middleware support.
+DelphiMVCFramework is an open-source framework for building RESTful services, JSON-RPC APIs, web applications and MCP servers with Delphi. It gives you controllers or a Minimal API, a choice of three HTTP servers, an ORM, validation, JWT and OpenID Connect, filters, WebSocket and server-side views, and projects that AI coding agents understand from the first prompt.
+
+**The current stable release is 3.5.0-silicon.** The complete documentation is the book **[DelphiMVCFramework - The Official Guide, Second Edition](https://leanpub.com/delphimvcframework-2nd-edition)**, written against this release: 33 chapters, every example a project that compiles and runs.
 
 ## 🚀 Quick Links
 
-- **[🧪 Release candidate](https://github.com/danieleteti/delphimvcframework/releases/tag/v3.5.0-silicon-rc13)** - 3.5.0-silicon RC13, to try the next version before its final release
-- **[📖 Official Guide](https://www.danieleteti.it/books/)** - Comprehensive documentation and tutorials
+- **[📥 Download 3.5.0-silicon](https://github.com/danieleteti/delphimvcframework/releases/tag/v3.5.0-silicon)** - The current stable release
+- **[📖 The Official Guide, Second Edition](https://leanpub.com/delphimvcframework-2nd-edition)** - The complete documentation, written against 3.5.0-silicon
+- **[🌐 Documentation](https://www.danieleteti.it/delphimvcframework/)** - Overview, news and links
 - **[⚡ Quick Start Guide](docs/quickstart_guide.md)** - Get up and running in 5 minutes
 - **[📦 Installation](docs/installation_guide.md)** - Step-by-step installation instructions
 - **[🎯 Samples](docs/samples_guide.md)** - 40+ examples covering all features
@@ -57,42 +60,55 @@ DelphiMVCFramework is a powerful, open-source framework for building RESTful ser
 ## 🎯 Key Features
 
 ### 🏗️ **Architecture & Framework**
-- **RESTful compliant** (Richardson Maturity Model Level 3)
-- **JSON-RPC 2.0 support** with automatic object remotization
-- **MVC pattern implementation** with controller inheritance
-- **Middleware system** for request/response processing
-- **Dependency injection** support
-- **Domain modeling first** approach
+- **Three HTTP server backends** behind one `IMVCServer` interface: **Indy direct** (standalone, the default), **HTTP.sys** (Windows kernel-mode HTTP stack, asynchronous dispatch, zero-copy body reads) and **WebBroker** (Apache modules, IIS ISAPI, existing projects). You choose one with `TMVCServerFactory`; the controllers do not change.
+- **Functional actions**: an action is a function that returns an object, and the framework serializes and frees it for you
+- **Minimal API**: routes declared with anonymous methods (`MapGet`, `MapPost`, ...), typed parameter binding, route constraints such as `:int` and `:guid`, endpoint filters and OpenAPI 3.1
+- **Filters**: HTTP filters wrap the whole request, endpoint filters wrap the chosen action, bundles register both halves of a feature, and all of them go in with a single `Use`. The classic middleware still compiles but is deprecated.
+- **Faster dispatch**: route tables indexed by HTTP method, computed once per engine
+- **RESTful compliant** (Richardson Maturity Model Level 3) with **HATEOAS** support
+- **JSON-RPC 2.0** with automatic object remotization
+- **Dependency injection** container: Transient, Singleton and SingletonPerRequest lifetimes, constructor injection, `[MVCInject]`
+- **Repository pattern**: `IMVCRepository<T>` and `TMVCRepository<T>`, with CRUD, SQL, RQL, named queries and transactions behind an interface you can mock
 
 ### 🔐 **Security & Authentication**
-- **JWT (JSON Web Token)** authentication and authorization
-- **HTTP Basic Authentication** support
-- **Custom authentication** mechanisms
-- **CORS (Cross-Origin Resource Sharing)** handling
-- **TLS 1.3 support** for secure communications
-- **JWT Blacklist middleware** for token revocation
+- **JWT** with HMAC keys or **asymmetric keys** (RS256, PS256, ES256, EdDSA), **refresh tokens**, token blacklist, and an HttpOnly cookie mode
+- **OpenID Connect**: authorization code flow with PKCE and JWKS signature verification (Keycloak, Microsoft Entra ID, Auth0, Google)
+- **HTTP Basic**, custom and role-based authentication
+- **CSRF protection** for cookie-authenticated web applications
+- **APIGuard**: an intrusion guard that blocks clients that scan for pages, hammer the login, flood the server or send injection probes
+- **Request guards** that decide who may reach a path before routing
+- **Rate limiting** in memory or on Redis
+- **Security headers** and **CORS** (one or many origins)
+- **Built-in HTTPS** through TaurusTLS (OpenSSL 3.x), TLS 1.3 included
+- **PBKDF2** password hashing and CSPRNG helpers
+- **Safe defaults**: no internal exception text outside Debug builds, system controllers off, generated projects that refuse to start without a real JWT secret
 
 ### 💾 **Data Access & ORM**
-- **MVCActiveRecord** - Powerful ORM with full CRUD operations
+- **MVCActiveRecord** on **FireDAC** or **Devart UniDAC**, with full CRUD
+- **Composite primary keys**, **change tracking**, **soft delete** and optimistic locking with a version field
 - **Multi-database support**: PostgreSQL, MySQL, MariaDB, Firebird, InterBase, SQLite, Microsoft SQL Server, Oracle
 - **RQL (Resource Query Language)** for flexible querying
 - **Named queries** support for optimized database access
+- **Automatic CRUD controller** for registered entities, with an authorization hook
 - **Connection pooling** and transaction management
 - **Automatic entity generation** from database schema
 
 ### 🌐 **Web & API Features**
-- **WebSocket support** for real-time bidirectional communication (server & client)
+- **Declarative validation**: more than 50 validators as attributes (`MVCRequired`, `MVCEmail`, `MVCRange`, `MVCIBAN`, ...), cross-field and nested rules; a failure becomes a structured `422`
+- **OpenAPI 3** document and **Swagger UI** from one filter
+- **The `QUERY` HTTP method**: safe like `GET`, with a body like `POST`
+- **WebSocket** server and client, with groups, broadcasting and an inbound rate limit per connection (on by default)
+- **Streaming**: Server-Sent Events, JSON Lines, datasets and lazy sequences of objects sent while they are produced
+- **HTTP Range requests** for seekable audio/video and resumable downloads
+- **Server-side views** with **TemplatePro** (forms library, macros with slots) and Mustache, ready for **HTMX**
+- **Static files** and single-page applications with one `Use`
+- **File uploads** with safe file names
 - **Content negotiation** with multiple MIME types
-- **Server-Side Views** with Mustache and TemplatePro support
-- **Static file serving** middleware
-- **File upload/download** handling
-- **Server-Sent Events (SSE)** for real-time updates
-- **HATEOAS** (Hypermedia as the Engine of Application State) support
-- **OpenAPI/Swagger** documentation generation
 - **Compression** support (gzip, deflate)
-- **Rate limiting** with in-memory and Redis-backed implementations
+- **REST client**: `TMVCRESTClient`, and `TRESTAdapter<T>` for a typed client declared as an interface
 
 ### 📊 **Data Serialization**
+- **Streaming JSON serializer**: writes straight to the response stream, faster on large payloads, byte-identical output
 - **Flexible JSON serialization/deserialization**
 - **Custom serializers** for complex types
 - **Nullable types** support
@@ -100,13 +116,17 @@ DelphiMVCFramework is a powerful, open-source framework for building RESTful ser
 - **Multiple naming conventions** (camelCase, PascalCase, snake_case, etc.)
 - **Attribute-based** field mapping
 
+### 🤖 **AI-Ready Projects**
+- **Projects that AI coding agents understand**: the IDE wizard writes an `AGENTS.md` and a set of DMVCFramework skills (idioms, ownership rules, security, testing, Minimal API, TemplatePro, HTMX) for Claude Code, Codex, Gemini, OpenCode and Cursor
+- **MCP servers**: a wizard preset turns your Delphi code into tools an AI agent can call, over HTTP next to your REST API or over stdio (built on the external [mcp-server-delphi](https://github.com/danieleteti/mcp-server-delphi) library)
+
 ### 🛠️ **Development & Deployment**
-- **IDE Wizard** for project creation
-- **Comprehensive logging** with LoggerPro integration
-- **Built-in profiler** for performance monitoring
-- **Unit testing framework** — 872 tests running against 5 server hosts (Classic / Indy Direct / HTTP.sys / Apache 2.4 / ISAPI). See [docs/unit_tests.md](docs/unit_tests.md) for how to run them and the prerequisites.
-- **dotEnv configuration** support
-- **Multiple deployment options**: Standalone, Apache module, IIS ISAPI, Linux daemon
+- **IDE Wizard** with nine project presets and a DMVCFramework menu in the Project Manager (Delphi 12 and 13)
+- **Comprehensive logging** with LoggerPro integration, a Gin-style HTTP access log and an ExeWatch appender
+- **Built-in profiler**, TTL and LRU caches, object pool
+- **Unit testing framework** — 2,200+ tests running against 5 server hosts (Classic / Indy Direct / HTTP.sys / Apache 2.4 / ISAPI). See [docs/unit_tests.md](docs/unit_tests.md) for how to run them and the prerequisites.
+- **dotEnv configuration** support, with expressions
+- **Multiple deployment options**: Standalone, Windows service, Linux daemon, Apache module, IIS ISAPI, Docker
 
 ## 🖥️ **Platform Support**
 
@@ -150,48 +170,78 @@ MVCActiveRecord works with any database supported by FireDAC. The RQL (Resource 
 
 ## 🔒 **Security & TLS 1.3 Support**
 
-DelphiMVCFramework provides enterprise-grade security features including full **TLS 1.3 support**. The framework automatically negotiates the highest available TLS version and provides:
+DelphiMVCFramework can terminate HTTPS itself, without a reverse proxy in front of it. HTTPS goes through [TaurusTLS](https://taurustls.org), an external OpenSSL library for Indy that works with OpenSSL 3.x, and the framework loads the OpenSSL libraries when the server starts listening. The highest available TLS version is negotiated automatically, TLS 1.3 included:
 
 - **Perfect Forward Secrecy** with modern cipher suites
 - **Certificate validation** and custom certificate handling
 - **SNI (Server Name Indication)** support for multiple SSL certificates
 - **HTTP Strict Transport Security (HSTS)** headers
 - **Secure cookie** handling with SameSite attributes
-- **CSRF protection** mechanisms
-
-TLS 1.3 brings significant security and performance improvements, including faster handshakes and stronger encryption algorithms. DelphiMVCFramework leverages these improvements automatically when deployed in compatible environments.
+- **CSRF protection** filters
 
 ## 🏁 **Quick Start**
 
-Here's how a simple DMVCFramework controller looks like:
+Here's a complete DMVCFramework server, with one controller:
 
 ```pascal
-// 1. Create a controller
-[MVCPath('/api/hello')]
-TMyController = class(TMVCController)
-public
-  [MVCPath('/world')]
-  [MVCHTTPMethod([httpGET])]
-  function HelloWorld: TMyObject;
-end;
+program HelloWorld;
 
-// 2. Implement the action
-function TMyController.HelloWorld: TMyObject;
+{$APPTYPE CONSOLE}
+
+uses
+  MVCFramework,
+  MVCFramework.Commons,
+  MVCFramework.Server.Intf,
+  MVCFramework.Server.Factory;
+
+type
+  TGreeting = class
+  private
+    FMessage: string;
+  public
+    property Message: string read FMessage write FMessage;
+  end;
+
+  [MVCPath('/api/hello')]
+  THelloController = class(TMVCController)
+  public
+    [MVCPath('/world')]
+    [MVCHTTPMethod([httpGET])]
+    function HelloWorld: TGreeting;
+  end;
+
+function THelloController.HelloWorld: TGreeting;
 begin
-  Result := TMyObject.Create('Hello World!');
+  Result := TGreeting.Create; // the framework serializes and frees it
+  Result.Message := 'Hello World!';
 end;
 
-// 3. Register and start server elsewhere
-FMVC := TMVCEngine.Create(Self);
-FMVC.AddController(TMyController);
+var
+  lEngine: TMVCEngine;
+  lServer: IMVCServer;
+begin
+  lEngine := TMVCEngine.Create;
+  try
+    lEngine.AddController(THelloController);
+    lServer := TMVCServerFactory.CreateIndyDirect(lEngine);
+    lServer.RunAndWait(8080); // Ctrl+C to stop
+    lServer := nil;
+  finally
+    lEngine.Free;
+  end;
+end.
 ```
+
+`GET http://localhost:8080/api/hello/world` answers `{"message":"Hello World!"}`. In practice you start from the IDE wizard (File > New > Other > DelphiMVCFramework), which generates the same skeleton plus configuration, logging and the AI agent files.
 
 **[👉 See full Quick Start Guide](docs/quickstart_guide.md)**
 
 ## 📚 **Learning Resources**
 
 ### 📖 **Official Guide**
-The comprehensive **"DelphiMVCFramework - The Official Guide"** is available in multiple languages:
+**[DelphiMVCFramework - The Official Guide, Second Edition](https://leanpub.com/delphimvcframework-2nd-edition)** is the complete documentation of 3.5.0-silicon: 33 chapters, from the first controller to filters, security, deployment, MCP servers and AI agents, with every example taken from a project that compiles and runs. An overview with news and links is at [danieleteti.it/delphimvcframework](https://www.danieleteti.it/delphimvcframework/).
+
+The first edition, written for earlier versions of the framework, is still available in three languages:
 - [🇬🇧 English](https://leanpub.com/delphimvcframework) (eBook & Hardcover)
 - [🇧🇷 Portuguese](https://leanpub.com/delphimvcframework-br)
 - [🇪🇸 Spanish](https://leanpub.com/delphimvcframework-es)
@@ -268,6 +318,7 @@ DelphiMVCFramework is released under the Apache License 2.0. See the [License.tx
 
 | Documentation | Community |
 |---|---|
+| [The Official Guide, 2nd Ed.](https://leanpub.com/delphimvcframework-2nd-edition) | [Documentation page](https://www.danieleteti.it/delphimvcframework/) |
 | [Quick Start](docs/quickstart_guide.md) | [Facebook Group](https://www.facebook.com/groups/delphimvcframework) |
 | [Installation](docs/installation_guide.md) | [GitHub Issues](https://github.com/danieleteti/delphimvcframework/issues) |
 | [Samples](docs/samples_guide.md) | [X](https://x.com/danieleteti) |

@@ -5,7 +5,7 @@ All notable changes to DelphiMVCFramework will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [3.5.0-silicon] - Unreleased
+## [3.5.0-silicon] - Current Stable (2026-12-07)
 
 ### ⚠ BREAKING CHANGES
 
@@ -2493,7 +2493,7 @@ streaming serializer.
 - `CORSEndpointFilter(...)` and `CORSHTTPFilter(...)` split and trim the allowed-origins list
   once when the filter is created, not on every request.
 
-## [3.4.3-aluminium] - Current Stable
+## [3.4.3-aluminium] - Previous Stable
 
 > 👉 A deep analysis of what's new in DelphiMVCFramework-3.4.3-aluminium is available on [Daniele Teti Blog](https://www.danieleteti.it/post/released-dmvcframework-3-4-3-aluminium/)
 
@@ -2511,7 +2511,7 @@ streaming serializer.
 - Better package structure for all Delphi versions
 - Performance optimizations and bug fixes
 
-## [3.4.2-magnesium] - Previous Stable
+## [3.4.2-magnesium]
 
 > 👉 A deep analysis of what's new in DelphiMVCFramework-3.4.2-magnesium is available on [Daniele Teti Blog](https://www.danieleteti.it/post/delphimvcframework-3-4-2-magnesium/)
 
