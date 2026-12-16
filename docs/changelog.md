@@ -5,6 +5,25 @@ All notable changes to DelphiMVCFramework will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **APIGuard: "1 occurrences in 60s"**. The block reason, the alert and the audit
+  line of a rule with threshold 1 now say "1 occurrence"; two or more stay plural.
+- **Cookie-clearing date shifted by the server time zone**. The JWT cookie
+  logout, the OIDC session logout and the OIDC state cookie cleared after the callback
+  set `Expires` to `EncodeDate(1970, 1, 1)`, a local time that Indy direct, HTTP.sys
+  and WebBroker on the Indy bridge convert to GMT, so a CET server sent
+  `Wed, 31-Dec-1969 23:00:00 GMT`. They now pass the epoch converted to local time and
+  the header reads `Thu, 01-Jan-1970 00:00:00 GMT` in any time zone. The cookie was
+  cleared either way: only the printed date was wrong. Under ISAPI and Apache,
+  WebBroker writes `TCookie.Expires` as GMT without converting it, so there the date is
+  off by the time zone offset (it was right before), as it is for every other cookie
+  expiry the framework sets.
+- `MVCFramework.MinimalAPI` header comment: a primitive argument binds the next
+  unconsumed route segment and has no query-string fallback (comment only).
+
 ## [3.5.0-silicon] - Current Stable (2026-12-07)
 
 ### ⚠ BREAKING CHANGES

@@ -444,6 +444,17 @@ begin
   end;
 end;
 
+// the response clears ACookieName at the epoch, 01 Jan 1970 00:00:00 GMT, whatever the time zone of the server
+// (THTTPClient parses it with System.DateUtils.HttpToDate, which turns exactly that date into 1 and any other into local time)
+procedure AssertClearedAtTheEpoch(const AResponse: IHTTPResponse; const ACookieName: string);
+var
+  lCookie: TCookie;
+begin
+  Assert.IsTrue(FindCookie(AResponse, ACookieName, lCookie), 'no Set-Cookie for ' + ACookieName);
+  Assert.IsTrue(lCookie.Expires = 1,
+    ACookieName + ' expires at ' + DateTimeToStr(TTimeZone.Local.ToUniversalTime(lCookie.Expires)) + ' GMT');
+end;
+
 function SetCookieValueOf(const AResponse: IHTTPResponse; const ACookieName: string): string;
 var
   lExpired: Boolean;
@@ -1195,6 +1206,7 @@ begin
   Assert.AreEqual(200, lRes.StatusCode, lRes.ContentAsString);
   Assert.AreEqual('', SetCookieValue(lRes, AF_COOKIE, lExpired));
   Assert.IsTrue(lExpired, 'the cookie is expired: ' + CookiesOf(lRes));
+  AssertClearedAtTheEpoch(lRes, AF_COOKIE);
 end;
 
 procedure TAuthFiltersTests.CookieOptionsAreChecked;
@@ -1397,6 +1409,7 @@ begin
   lSession := OIDCLogin(APort, False, lCallback);
   Assert.AreEqual('/', lCallback.HeaderValue['Location'], 'to the page after the login');
   Assert.AreNotEqual('', lSession, 'the session cookie');
+  AssertClearedAtTheEpoch(lCallback, 'dmvc_oidc_session_state');
   lRes := Get(APort, '/oidc/private', Header('Cookie', 'dmvc_oidc_session=' + lSession));
   Assert.AreEqual(200, lRes.StatusCode, lRes.ContentAsString);
   Assert.AreEqual('alice|user|True', WhoOf(lRes));
@@ -1422,6 +1435,7 @@ begin
   Assert.AreEqual('/auth/login', lRes.HeaderValue['Location']);
   SetCookieValue(lRes, 'dmvc_oidc_session', lExpired);
   Assert.IsTrue(lExpired, 'the session cookie is expired: ' + CookiesOf(lRes));
+  AssertClearedAtTheEpoch(lRes, 'dmvc_oidc_session');
 end;
 
 procedure TAuthFiltersTests.OIDCMinimalRouteNeedsTheSession(const APort: Integer);

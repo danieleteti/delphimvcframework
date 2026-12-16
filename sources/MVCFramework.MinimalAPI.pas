@@ -62,7 +62,10 @@
 //                               [MVCFromFile] on fields. Records are validated
 //                               if any field carries validation attributes.
 //   * Primitive (Integer, Int64, string, Boolean, Double, TGUID, TDateTime...)
-//                            -> route param (if present), else query string.
+//                            -> the next unconsumed route segment, in declaration
+//                               order. No query-string fallback: with no segment
+//                               left the request gets a 400. Read query values
+//                               through a record field or a class (GET/DELETE).
 //                               A trailing ($name:*) route segment captures the
 //                               rest of the path (slashes included) as a string.
 //

@@ -752,7 +752,8 @@ end;
 procedure TMVCOIDCAuthenticationFlow.ClearSessionCookie(
   AContext: TWebContext);
 begin
-  SetSessionCookie(AContext, '', EncodeDate(1970, 1, 1));
+  // Expires is local time (Indy and HTTP.sys convert it to GMT), so the epoch goes in as local time
+  SetSessionCookie(AContext, '', TTimeZone.Local.ToLocalTime(UnixDateDelta));
 end;
 
 function TMVCOIDCAuthenticationFlow.GetTokenFromCookie(
@@ -819,7 +820,8 @@ begin
   lCookie.Name := fCookieName + '_state';
   lCookie.Value := '';
   lCookie.Path := fCookiePath;
-  lCookie.Expires := EncodeDate(1970, 1, 1);
+  // Expires is local time (Indy and HTTP.sys convert it to GMT), so the epoch goes in as local time
+  lCookie.Expires := TTimeZone.Local.ToLocalTime(UnixDateDelta);
   lCookie.HttpOnly := True;
   lCookie.Secure := fCookieSecure;
   {$IF CompilerVersion >= 35.0}  // TCookie.SameSite exists since 10.4.2, but CompilerVersion is 34.0 for the whole 10.4 line: gate at 11

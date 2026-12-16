@@ -1190,7 +1190,7 @@ function TMVCAPIGuard.EvaluateRules(const AContext: TWebContext;
   const APhase: TMVCAPIGuardPhase; const AIP: string): Boolean;
 var
   lRule: TMVCAPIGuardRule;
-  lKey, lPath: string;
+  lKey, lPath, lOccurrences: string;
   lCounter: TCounter;
   lNow: TDateTime;
 begin
@@ -1221,10 +1221,14 @@ begin
       begin
         Inc(lRule.fBlocks);
         fCounters.Remove(lKey);
+        if lCounter.Count = 1 then
+          lOccurrences := '1 occurrence'
+        else
+          lOccurrences := lCounter.Count.ToString + ' occurrences';
         BlockLocked(AIP, lRule.Name,
-          Format('%d occurrences in %ds', [lCounter.Count, lRule.WindowSeconds]), lRule.BlockSeconds);
+          Format('%s in %ds', [lOccurrences, lRule.WindowSeconds]), lRule.BlockSeconds);
         AddAlertLocked(AIP, lRule.Name, lPath,
-          Format('IP blocked: %d occurrences in %ds', [lCounter.Count, lRule.WindowSeconds]));
+          Format('IP blocked: %s in %ds', [lOccurrences, lRule.WindowSeconds]));
         Result := True;
       end;
     finally

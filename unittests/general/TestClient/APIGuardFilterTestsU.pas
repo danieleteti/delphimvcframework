@@ -225,6 +225,7 @@ begin
   Assert.AreEqual(404, Get('/nope2').StatusCode);
   Assert.AreEqual(404, Get('/nope3').StatusCode); // third 404 trips the rule
   Assert.AreEqual(403, Get('/api/ok').StatusCode);
+  Assert.AreEqual('3 occurrences in 60s', fGuard.BlockedIPs[0].Reason);
 end;
 
 procedure TAPIGuardFilterTests.BruteForce_TooMany401OnLogin_BlocksIP;
@@ -264,11 +265,20 @@ end;
 procedure TAPIGuardFilterTests.CustomRule_BlocksIP;
 var
   lReq: IHTTPRequest;
+  lJSON: TJsonObject;
 begin
   lReq := fClient.GetRequest('GET', 'http://127.0.0.1:' + fPort.ToString + '/api/ok');
   lReq.AddHeader('X-Evil', '1');
   Assert.AreEqual(403, fClient.Execute(lReq).StatusCode);
   Assert.AreEqual('secret_header', fGuard.BlockedIPs[0].Rule);
+  // threshold 1: singular, in the block reason and in the alert
+  Assert.AreEqual('1 occurrence in 60s', fGuard.BlockedIPs[0].Reason);
+  lJSON := TJsonObject.Parse(Get('/api-guard/status').ContentAsString) as TJsonObject;
+  try
+    Assert.AreEqual('IP blocked: 1 occurrence in 60s', lJSON.A['alerts'].O[0].S['message']);
+  finally
+    lJSON.Free;
+  end;
 end;
 
 procedure TAPIGuardFilterTests.DisabledRule_DoesNotBlock;
