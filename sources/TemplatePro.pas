@@ -192,6 +192,8 @@ type
     fSlotFrames: TList<TTProSlotFrame>; // one per running macro call
     fCurrentSlotFrame: Integer; // the frame {{slot}} reads from, -1 outside macros
     fExprEvaluator: TExprEvaluator;
+    // set by GetVarAsTValue: the JSON member it was asked for does not exist (it returns '' in its place)
+    fLastValueMissing: Boolean;
     function IsNullableType(const Value: PValue): Boolean;
     procedure InitTemplateAnonFunctions; inline;
     function PeekLoop: TLoopStackItem;
@@ -226,7 +228,7 @@ type
     function EvaluateValue(var Idx: Int64; out MustBeEncoded: Boolean; out ResultOwned: Boolean): TValue;
     function EvaluateExpressionToken(var Idx: Int64; out MustBeEncoded: Boolean; out ResultOwned: Boolean): TValue;
     procedure ApplyFilters(var Idx: Int64; var Value: TValue; FilterCount: Int64; const ContextName: string;
-      out ValueOwned: Boolean; out ValueIsHTML: Boolean);
+      out ValueOwned: Boolean; out ValueIsHTML: Boolean; const ContextMissing: Boolean = False);
     function IsCustomFilter(const aFilterName: string): Boolean;
     function ResolveFilterParameter(const aToken: TToken): TFilterParameter;
     function GetParameterValue(const aParameter: TFilterParameter): TValue;
@@ -5821,6 +5823,7 @@ var
   lPathIndex: Integer;
   lPathRemainder: String;
 begin
+  fLastValueMissing := False;
   lCurrentIterator := nil;
   SplitVariableName(aName, lVarName, lVarMembers);
   lHasMember := not lVarMembers.IsEmpty;
@@ -5915,6 +5918,7 @@ begin
           begin
             if not lVarMembers.IsEmpty then
               lPJSONDataValue := lPJSONDataValue.Path[lVarMembers];
+            fLastValueMissing := lPJSONDataValue.Typ = jdtNone;
             case lPJSONDataValue.Typ of
               jdtArray: // an object for filters and macros, printed as JSON
                 begin
@@ -5953,7 +5957,10 @@ begin
             if lVarMembers.IsEmpty then
               Result := lPJSONDataValue.Value
             else
+            begin
+              fLastValueMissing := True; // a member of a simple value
               Result := '';
+            end;
           end;
         end;
       end
@@ -5999,6 +6006,7 @@ begin
           end
           else if lPJSONDataValue.Typ = jdtNone then
           begin
+            fLastValueMissing := True;
             Result := '';
           end
           else
@@ -6041,6 +6049,7 @@ begin
           begin
             if not lVarMembers.IsEmpty then
               lPJSONDataValue := lPJSONDataValue.Path[lVarMembers];
+            fLastValueMissing := lPJSONDataValue.Typ = jdtNone;
             case lPJSONDataValue.Typ of
               jdtArray: // an object for filters and macros, printed as JSON
                 begin
@@ -6079,7 +6088,10 @@ begin
             if lVarMembers.IsEmpty then
               Result := lPJSONDataValue.Value
             else
+            begin
+              fLastValueMissing := True; // a member of a simple value
               Result := '';
+            end;
           end;
         end;
       end
@@ -6399,7 +6411,9 @@ var
   lCurrentValue: TValue;
   lDataSetFieldMeta: string;
   lValueIsHTML: Boolean;
+  lMissing: Boolean;
 begin
+  lMissing := False;
   // Ref1 contains the number of filters (0 if there isn't any filter)
   // Ref2 is -1 if the variable must be HTMLEncoded, while contains 1 is the value must not be HTMLEncoded
   MustBeEncoded := fTokens[Idx].Ref2 = -1;
@@ -6427,10 +6441,11 @@ begin
   begin
     // Get initial value
     case lCurrTokenType of
-      ttValue:
-        lCurrentValue := GetVarAsTValue(lVarName);
-      ttBoolExpression:
-        lCurrentValue := GetVarAsTValue(lVarName);
+      ttValue, ttBoolExpression:
+        begin
+          lCurrentValue := GetVarAsTValue(lVarName);
+          lMissing := fLastValueMissing;
+        end;
       ttLiteralString:
         lCurrentValue := lVarName;
     else
@@ -6442,7 +6457,7 @@ begin
       lCurrentValue := GetNullableTValueAsTValue(@lCurrentValue, lVarName);
 
     // Apply filters
-    ApplyFilters(Idx, lCurrentValue, lFilterCount, lVarName, ResultOwned, lValueIsHTML);
+    ApplyFilters(Idx, lCurrentValue, lFilterCount, lVarName, ResultOwned, lValueIsHTML, lMissing);
     if lValueIsHTML then
       MustBeEncoded := False;
 
@@ -6485,7 +6500,7 @@ begin
 end;
 
 procedure TTProCompiledTemplate.ApplyFilters(var Idx: Int64; var Value: TValue; FilterCount: Int64; const ContextName: string;
-  out ValueOwned: Boolean; out ValueIsHTML: Boolean);
+  out ValueOwned: Boolean; out ValueIsHTML: Boolean; const ContextMissing: Boolean);
 var
   lFilterName: string;
   lFilterParCount: Int64;
@@ -6515,7 +6530,11 @@ begin
     except
       on E: Exception do
       begin
-        Error('Error while evaluating filter [%s] on variable [%s]- Inner Exception: [%s][%s]', [lFilterName, ContextName, E.ClassName, E.Message]);
+        // the first filter of a missing JSON member gets '' in its place: say what is wrong, not the type of ''
+        if ContextMissing and (J = 0) then
+          Error('Error while evaluating filter [%s]: variable [%s] is not defined', [lFilterName, ContextName])
+        else
+          Error('Error while evaluating filter [%s] on variable [%s]- Inner Exception: [%s][%s]', [lFilterName, ContextName, E.ClassName, E.Message]);
       end;
     end;
   end;
