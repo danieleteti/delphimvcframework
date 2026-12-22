@@ -596,7 +596,7 @@ end;
 procedure TMVCJWTCookieAuthenticationCore.InvalidateCookie(const AContext: TWebContext);
 begin
   // Set cookie with empty value and past expiration date
-  // Expires is local time (Indy and HTTP.sys convert it to GMT), so the epoch goes in as local time
+  // Expires is local time (every host converts it to GMT), so the epoch goes in as local time
   SetCookie(AContext, '', TTimeZone.Local.ToLocalTime(UnixDateDelta));
 end;
 

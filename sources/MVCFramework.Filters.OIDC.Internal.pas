@@ -752,7 +752,7 @@ end;
 procedure TMVCOIDCAuthenticationFlow.ClearSessionCookie(
   AContext: TWebContext);
 begin
-  // Expires is local time (Indy and HTTP.sys convert it to GMT), so the epoch goes in as local time
+  // Expires is local time (every host converts it to GMT), so the epoch goes in as local time
   SetSessionCookie(AContext, '', TTimeZone.Local.ToLocalTime(UnixDateDelta));
 end;
 
@@ -820,7 +820,7 @@ begin
   lCookie.Name := fCookieName + '_state';
   lCookie.Value := '';
   lCookie.Path := fCookiePath;
-  // Expires is local time (Indy and HTTP.sys convert it to GMT), so the epoch goes in as local time
+  // Expires is local time (every host converts it to GMT), so the epoch goes in as local time
   lCookie.Expires := TTimeZone.Local.ToLocalTime(UnixDateDelta);
   lCookie.HttpOnly := True;
   lCookie.Secure := fCookieSecure;

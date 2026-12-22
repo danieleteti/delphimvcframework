@@ -38,7 +38,10 @@ type
   TMVCWebBrokerResponse = class(TMVCWebResponse)
   private
     FWebResponse: TWebResponse;
+    fCookieExpiresInGMT: Boolean;
     procedure StripCRLFFromHeaders;
+    procedure CookieExpiresToGMT;
+    procedure PrepareToSend;
   protected
     function GetCustomHeaders: TStrings; override;
     function GetReasonString: string; override;
@@ -73,6 +76,7 @@ type
 implementation
 
 uses
+  System.DateUtils,
   MVCFramework.Commons;
 
 { TMVCWebBrokerResponse }
@@ -102,9 +106,52 @@ begin
   end;
 end;
 
-procedure TMVCWebBrokerResponse.Flush;
+{ TIdHTTPAppResponse by name, for the reason given in MVCFramework.WebBroker.Request:
+  a unit reference would link IdHTTPWebBrokerBridge into every ISAPI and Apache binary }
+function IsOrInheritsFromTIdHTTPAppResponse(AClass: TClass): Boolean;
+begin
+  while AClass <> nil do
+  begin
+    if AClass.ClassNameIs('TIdHTTPAppResponse') then
+      Exit(True);
+    AClass := AClass.ClassParent;
+  end;
+  Result := False;
+end;
+
+procedure TMVCWebBrokerResponse.CookieExpiresToGMT;
+var
+  I: Integer;
+  lCookie: TCookie;
+begin
+  { TCookie.Expires is local time, as on the other hosts. The Indy bridge converts
+    it to GMT when it copies the cookie to Indy; ISAPI and Apache write it through
+    TCookie.GetHeaderValue, which prints it as it is followed by "GMT". }
+  if fCookieExpiresInGMT or IsOrInheritsFromTIdHTTPAppResponse(FWebResponse.ClassType) then
+    Exit;
+  fCookieExpiresInGMT := True;
+  for I := 0 to FWebResponse.Cookies.Count - 1 do
+  begin
+    lCookie := FWebResponse.Cookies[I];
+    if lCookie.Expires > -1 then // -1: no Expires, a session cookie
+    try
+      lCookie.Expires := TTimeZone.Local.ToUniversalTime(lCookie.Expires);
+    except
+      on ELocalTimeInvalid do // inside the hour skipped by the switch to daylight saving time
+        lCookie.Expires := TTimeZone.Local.ToUniversalTime(IncHour(lCookie.Expires)) - OneHour;
+    end;
+  end;
+end;
+
+procedure TMVCWebBrokerResponse.PrepareToSend;
 begin
   StripCRLFFromHeaders;
+  CookieExpiresToGMT;
+end;
+
+procedure TMVCWebBrokerResponse.Flush;
+begin
+  PrepareToSend;
   if not FWebResponse.Sent then
   begin
     // an empty response stays empty: with no body the Indy bridge writes
@@ -235,12 +282,13 @@ end;
 
 procedure TMVCWebBrokerResponse.SendRedirect(const AUrl: string);
 begin
+  CookieExpiresToGMT;
   FWebResponse.SendRedirect(MVCStripCRLF(AUrl));
 end;
 
 procedure TMVCWebBrokerResponse.SendResponse;
 begin
-  StripCRLFFromHeaders;
+  PrepareToSend;
   FWebResponse.SendResponse;
 end;
 

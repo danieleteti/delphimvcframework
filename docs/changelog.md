@@ -37,10 +37,16 @@ Indra Setiawan)
   and WebBroker on the Indy bridge convert to GMT, so a CET server sent
   `Wed, 31-Dec-1969 23:00:00 GMT`. They now pass the epoch converted to local time and
   the header reads `Thu, 01-Jan-1970 00:00:00 GMT` in any time zone. The cookie was
-  cleared either way: only the printed date was wrong. Under ISAPI and Apache,
-  WebBroker writes `TCookie.Expires` as GMT without converting it, so there the date is
-  off by the time zone offset (it was right before), as it is for every other cookie
-  expiry the framework sets.
+  cleared either way: only the printed date was wrong.
+- **Cookie expiry under ISAPI and Apache shifted by the server time zone**. `TCookie.Expires`
+  is local time, and Indy direct, HTTP.sys and WebBroker on the Indy bridge convert it to
+  GMT; under ISAPI and Apache WebBroker printed it as it was followed by "GMT". Every
+  cookie expiry was off by the UTC offset: on a CET server a session cookie lived one hour
+  longer than the session timeout, west of UTC a short timeout could send a cookie already
+  expired. The WebBroker response now converts `Expires` to GMT before sending under ISAPI
+  and Apache (not under the Indy bridge, which already does), so every host sends the same
+  date. Code that set `Expires` in UTC to compensate on ISAPI/Apache must go back to local
+  time.
 - `MVCFramework.MinimalAPI` header comment: a primitive argument binds the next
   unconsumed route segment and has no query-string fallback (comment only).
 
