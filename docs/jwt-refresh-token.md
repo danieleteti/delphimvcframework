@@ -63,13 +63,14 @@ Table DDL (SQLite shown; adapt types per RDBMS):
 ```sql
 CREATE TABLE refresh_tokens (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  token_hash  TEXT NOT NULL,
+  token_hash  TEXT NOT NULL UNIQUE,
   family_id   TEXT NOT NULL,
   username    TEXT NOT NULL,
   roles       TEXT,
   expires_at  TIMESTAMP NOT NULL,
   used        INTEGER DEFAULT 0
 );
+CREATE INDEX refresh_tokens_family_id ON refresh_tokens (family_id);
 ```
 
 ## Wiring
@@ -165,8 +166,14 @@ POST /auth/refresh  {"refresh_token":"..."}          -> new {access_token, refre
 ## Production hardening
 
 - Use the ActiveRecord store, not in-memory.
-- `Rotate` runs in a transaction; for strict concurrency add row locking
-  (`SELECT ... FOR UPDATE` on Postgres/Firebird). SQLite already serializes writers.
+- `Rotate` marks the token used with one conditional `UPDATE`, so of two concurrent rotations of
+  the same token only one gets a new token. On engines where the second `UPDATE` waits for the first
+  (PostgreSQL, MySQL/MariaDB, SQL Server, Oracle at read committed) the other is reported as reuse
+  and the family is revoked. Where the second writer gets a lock conflict instead (SQLite; Firebird 3
+  with the FireDAC and UniDAC defaults, FireDAC's `UpdateOptions.LockWait = False` opens `nowait`
+  transactions) the second call raises and gets no token. `Revoke` repeats its `DELETE` until no row of the family is
+  left, so it also removes a token that a rotation running at the same time inserted; on those
+  engines a `Revoke` that meets a rotation in flight raises instead, and can be repeated.
 - Keep access TTL short (minutes) and refresh TTL long (days).
 - The store hashes tokens (SHA-256); never log raw refresh tokens.
 

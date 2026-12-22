@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+**Refresh tokens: concurrent rotation defeated reuse detection** (ActiveRecord store, reported by
+Indra Setiawan)
+
+- `TMVCActiveRecordRefreshTokenStore.Rotate` read the token, checked `used` in code and then
+  updated the row by its id. Two rotations of the same refresh token at the same time (the client
+  and someone who copied the token) both read it as unused, and on an engine where the second
+  `UPDATE` waits for the first (PostgreSQL, MySQL/MariaDB, SQL Server, Oracle at read committed)
+  both succeeded: two live tokens in one family, and the reuse was never detected. The token is now
+  claimed with one conditional `UPDATE ... WHERE id = :id AND used = :old_used`; the rotation that
+  updates no row is reported as reuse (`rtsReuseDetected`) and the family is revoked, as the
+  in-memory store already did. On SQLite and on Firebird 3 (FireDAC and UniDAC defaults) the second
+  rotation already failed with a lock conflict and got no token; that does not change.
+- `Revoke` (and the family revocation after a reuse) listed the family and deleted its rows one by
+  one, so a token inserted by a rotation running at the same time survived the logout. It now
+  deletes the family with one `DELETE` and repeats it until no row is left.
+- No API or table change. The documented DDL now has `UNIQUE` on `token_hash` and an index on
+  `family_id`; existing tables work without them. The in-memory store was not affected.
+
 ### Fixed
 
 - **APIGuard: "1 occurrences in 60s"**. The block reason, the alert and the audit
