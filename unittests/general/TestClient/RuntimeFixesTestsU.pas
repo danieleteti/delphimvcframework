@@ -49,6 +49,7 @@ const
   RF_RELISTEN_PORT1 = 9291;
   RF_RELISTEN_PORT2 = 9292;
   RF_MAX_REQUEST_SIZE = 4096;
+  RF_UNLISTED_STATUS = 418;
 
 type
   [MVCNameCase(ncCamelCase)]
@@ -138,6 +139,12 @@ type
     [MVCPath('/emptyraw/($Code)')]
     [MVCHTTPMethod([httpGET, httpPOST])]
     procedure EmptyRaw(Code: Integer);
+    [MVCPath('/unlisted/raised')]
+    [MVCHTTPMethod([httpGET])]
+    function UnlistedStatusRaised: string;
+    [MVCPath('/unlisted/rendered')]
+    [MVCHTTPMethod([httpGET])]
+    procedure UnlistedStatusRendered;
     // no MVCHTTPMethod: every verb, HEAD included. The two ways an action writes its body as it goes
     [MVCPath('/streamed')]
     function Streamed: TMVCStreamedResponse;
@@ -259,6 +266,21 @@ type
     [TestCase('WebBroker', '8922')]
     [TestCase('HttpSys', '8923')]
     procedure EmptyResponsesHaveNoBody(const APort: Integer);
+    [Test]
+    [TestCase('IndyDirect', '8921')]
+    [TestCase('WebBroker', '8922')]
+    [TestCase('HttpSys', '8923')]
+    procedure UnlistedStatusRaisedByAnActionReachesTheClient(const APort: Integer);
+    [Test]
+    [TestCase('IndyDirect', '8921')]
+    [TestCase('WebBroker', '8922')]
+    [TestCase('HttpSys', '8923')]
+    procedure UnlistedStatusOfAFilterReachesTheClient(const APort: Integer);
+    [Test]
+    [TestCase('IndyDirect', '8921')]
+    [TestCase('WebBroker', '8922')]
+    [TestCase('HttpSys', '8923')]
+    procedure UnlistedStatusRenderedByAnActionReachesTheClient(const APort: Integer);
   end;
 
   TRFRpc = class
@@ -350,7 +372,20 @@ const
   RF_JWT_SECRET = 'runtime-fixes-secret-long-enough-for-hs512-0123456789';
 
 procedure ConfigureRFEngine(const AEngine: TMVCEngine);
+var
+  lUnlistedStatus: TMVCHTTPFilter;
 begin
+  lUnlistedStatus :=
+    procedure(const AContext: TWebContext; const ANext: TMVCHTTPFilterNext)
+    begin
+      if AContext.Request.PathInfo = '/rf/unlisted/filter' then
+        raise EMVCException.Create(RF_UNLISTED_STATUS, '');
+      if AContext.Request.PathInfo = '/rf/unlisted/sent' then
+        AEngine.SendHTTPStatus(AContext, RF_UNLISTED_STATUS, 'no coffee')
+      else
+        ANext();
+    end;
+  AEngine.Use(lUnlistedStatus);
   AEngine.AddController(TRuntimeFixesController);
   // the twin of TRuntimeFixesController.Segment
   AEngine.Root.MapGet<TWebContext>('/rfmin/seg/($P)',
@@ -458,6 +493,16 @@ end;
 procedure TRuntimeFixesController.EmptyRaw(Code: Integer);
 begin
   Context.Response.StatusCode := Code; // the MCP notification shape: a status and nothing else
+end;
+
+function TRuntimeFixesController.UnlistedStatusRaised: string;
+begin
+  raise EMVCException.Create(RF_UNLISTED_STATUS, 'no coffee');
+end;
+
+procedure TRuntimeFixesController.UnlistedStatusRendered;
+begin
+  Render(RF_UNLISTED_STATUS);
 end;
 
 function TRuntimeFixesController.Streamed: TMVCStreamedResponse;
@@ -915,6 +960,46 @@ begin
     if lCode mod 1000 <> 204 then // a 204 carries no Content-Length at all on some hosts, and must not carry a body
       Assert.Contains(LowerCase(lResp.Headers), 'content-length: 0', IntToStr(lCode) + ': ' + lResp.Headers);
   end;
+end;
+
+procedure TRuntimeFixesTests.UnlistedStatusRaisedByAnActionReachesTheClient(const APort: Integer);
+var
+  lAccept: string;
+  lResp: TRFRawResponse;
+begin
+  // each media type has a serializer of its own
+  for lAccept in ['application/json', 'text/html', 'text/plain'] do
+  begin
+    lResp := Raw(APort, 'GET /rf/unlisted/raised HTTP/1.1', ['Accept: ' + lAccept]);
+    Assert.AreEqual(RF_UNLISTED_STATUS, lResp.Status, lAccept + ': ' + lResp.StatusLine);
+    Assert.Contains(lResp.Body, 'no coffee', lAccept);
+  end;
+end;
+
+procedure TRuntimeFixesTests.UnlistedStatusOfAFilterReachesTheClient(const APort: Integer);
+var
+  lAccept: string;
+  lResp: TRFRawResponse;
+begin
+  // no controller yet: the engine itself writes the answer
+  for lAccept in ['application/json', 'text/html', 'text/plain'] do
+  begin
+    lResp := Raw(APort, 'GET /rf/unlisted/filter HTTP/1.1', ['Accept: ' + lAccept]);
+    Assert.AreEqual(RF_UNLISTED_STATUS, lResp.Status, lAccept + ', raised: ' + lResp.StatusLine);
+    lResp := Raw(APort, 'GET /rf/unlisted/sent HTTP/1.1', ['Accept: ' + lAccept]);
+    Assert.AreEqual(RF_UNLISTED_STATUS, lResp.Status, lAccept + ', sent: ' + lResp.StatusLine);
+    Assert.Contains(lResp.Body, 'no coffee', lAccept);
+  end;
+end;
+
+procedure TRuntimeFixesTests.UnlistedStatusRenderedByAnActionReachesTheClient(const APort: Integer);
+var
+  lResp: TRFRawResponse;
+begin
+  lResp := Raw(APort, 'GET /rf/unlisted/rendered HTTP/1.1', []);
+  Assert.AreEqual(RF_UNLISTED_STATUS, lResp.Status, 'Render: ' + lResp.StatusLine);
+  lResp := Raw(APort, 'GET /rf/empty/' + IntToStr(RF_UNLISTED_STATUS) + ' HTTP/1.1', []);
+  Assert.AreEqual(RF_UNLISTED_STATUS, lResp.Status, 'IMVCResponse: ' + lResp.StatusLine);
 end;
 
 { TRFRpc }

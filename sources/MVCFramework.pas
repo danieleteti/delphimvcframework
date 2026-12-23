@@ -3241,7 +3241,7 @@ begin
             E.Message,
             GetRequestShortDescription(AContext.Request),
             E.HTTPStatusCode,
-            HTTP_STATUS.ReasonStringFor(E.HTTPStatusCode),
+            HTTP_STATUS.ReasonStringOrEmpty(E.HTTPStatusCode),
             IfThen(E.DetailedMessage <> '', ' - ' + E.DetailedMessage)
           ], LOGGERPRO_TAG);
       if Assigned(ASelectedController) then
@@ -4297,7 +4297,7 @@ begin
   try
     lError.Classname := AClassName;
     lError.StatusCode := HTTPStatusCode;
-    lError.Message := IfThen(not AReasonString.IsEmpty, AReasonString, HTTP_STATUS.ReasonStringFor(HTTPStatusCode));
+    lError.Message := IfThen(not AReasonString.IsEmpty, AReasonString, HTTP_STATUS.ReasonStringOrEmpty(HTTPStatusCode));
 
     lIgnored := ['ObjectDictionary'];
     if lError.fAppErrorCode = 0 then
@@ -5484,7 +5484,7 @@ end;
 
 procedure TMVCRenderer.Render(const AStatusCode: Integer);
 begin
-  RenderStatusMessage(AStatusCode, HTTP_STATUS.ReasonStringFor(AStatusCode));
+  RenderStatusMessage(AStatusCode, HTTP_STATUS.ReasonStringOrEmpty(AStatusCode));
 end;
 
 procedure TMVCRenderer.Render(const AContent: string);
@@ -5572,7 +5572,7 @@ procedure TMVCRenderer.ResponseStatus(const AStatusCode: Integer; const AReasonS
 begin
   SetStatusCode(AStatusCode);
   if AReasonString = '' then
-    GetContext.Response.ReasonString := HTTP_STATUS.ReasonStringFor(AStatusCode)
+    GetContext.Response.ReasonString := HTTP_STATUS.ReasonStringOrEmpty(AStatusCode)
   else
     GetContext.Response.ReasonString := AReasonString;
 end;

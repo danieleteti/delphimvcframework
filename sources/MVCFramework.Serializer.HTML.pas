@@ -492,7 +492,7 @@ function TMVCHTMLSerializer.SerializeObject(const AObject: TObject;
     Result := '<div class="header">' +
       '<div class="status-code">' + HTTPStatusCode.ToString + '</div>' +
       '<div class="status-info">' +
-      '<div class="status-text">' + HTTP_STATUS.ReasonStringFor(HTTPStatusCode) + '</div>' +
+      '<div class="status-text">' + HTTP_STATUS.ReasonStringOrEmpty(HTTPStatusCode) + '</div>' +
       '<div class="server-name">' + HTMLEntitiesEncode(lServerName) + '</div>' +
       '</div>' +
       '</div>';
@@ -511,7 +511,7 @@ function TMVCHTMLSerializer.SerializeObject(const AObject: TObject;
 
     // Message (not when it only repeats the reason phrase of the header)
     if not (Message.IsEmpty or
-      (ClazzName.IsEmpty and SameText(Message, HTTP_STATUS.ReasonStringFor(HTTPStatusCode)))) then
+      (ClazzName.IsEmpty and SameText(Message, HTTP_STATUS.ReasonStringOrEmpty(HTTPStatusCode)))) then
     begin
       Result := Result + '<div class="error-line">' +
         '<div class="error-label">Message:</div>' +

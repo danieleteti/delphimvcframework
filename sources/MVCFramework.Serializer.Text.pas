@@ -274,7 +274,7 @@ function TMVCTextSerializer.SerializeObject(const AObject: TObject;
   end;
   function EmitTitle(const HTTPStatusCode: Word): string;
   begin
-    Result := HTTPStatusCode.ToString + ': ' + HTTP_STATUS.ReasonStringFor(HTTPStatusCode);
+    Result := HTTPStatusCode.ToString + ': ' + HTTP_STATUS.ReasonStringOrEmpty(HTTPStatusCode);
   end;
 
   function GetText(
@@ -290,7 +290,7 @@ function TMVCTextSerializer.SerializeObject(const AObject: TObject;
   begin
     // no message line when it only repeats the reason phrase of the title
     lMessageLine := not (ClazzName.IsEmpty and
-      (Message.IsEmpty or SameText(Message, HTTP_STATUS.ReasonStringFor(HTTPStatusCode))));
+      (Message.IsEmpty or SameText(Message, HTTP_STATUS.ReasonStringOrEmpty(HTTPStatusCode))));
     Result :=
         EmitTitle(HTTPStatusCode) +
         IfThen(lMessageLine, sLineBreak + EmitExceptionClass(ClazzName, Message)) +
