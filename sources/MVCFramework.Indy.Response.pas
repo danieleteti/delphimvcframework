@@ -106,9 +106,9 @@ end;
 
 destructor TMVCIndyDirectResponse.Destroy;
 begin
+  inherited;
   FCookies.Free;
   FCustomHeaders.Free;
-  inherited;
 end;
 
 function TMVCIndyDirectResponse.GetCustomHeaders: TStrings;
