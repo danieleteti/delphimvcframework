@@ -307,6 +307,8 @@ type
     procedure JWTFilterFillsUserNameAndRolesForRequireRole;
     [Test]
     procedure PlainLogLineCarriesTheRequestContext;
+    [Test]
+    procedure IndyResponseFlushedByItsDestructorKeepsHeadersAndCookies;
   end;
 
   [TestFixture]
@@ -328,6 +330,8 @@ uses
   System.DateUtils,
   IdTCPClient,
   IdGlobal,
+  IdCustomHTTPServer,
+  IdHTTPServer,
   System.IOUtils,
   System.Net.HttpClient,
   JsonDataObjects,
@@ -340,6 +344,7 @@ uses
   MVCFramework.Filters.Authentication,
   MVCFramework.JWT,
   MVCFramework.SSE.Writer,
+  MVCFramework.Indy.Response,
   MVCFramework.Server.Factory;
 
 var
@@ -1152,6 +1157,33 @@ begin
   finally
     lRenderer.TearDown;
     lRenderer.Free;
+  end;
+end;
+
+procedure TRuntimeFixesSingleHostTests.IndyResponseFlushedByItsDestructorKeepsHeadersAndCookies;
+var
+  lServer: TIdHTTPServer;
+  lResponseInfo: TIdHTTPResponseInfo;
+  lResponse: TMVCIndyDirectResponse;
+begin
+  // what happens when an exception leaves the engine: nobody called Flush
+  lServer := TIdHTTPServer.Create(nil);
+  try
+    lResponseInfo := TIdHTTPResponseInfo.Create(lServer, nil, nil);
+    try
+      lResponse := TMVCIndyDirectResponse.Create(nil, lResponseInfo, False);
+      lResponse.SetCustomHeader('X-Flushed', 'yes');
+      lResponse.Cookies.Add.Name := 'flushed';
+      lResponse.Free;
+
+      Assert.AreEqual('yes', lResponseInfo.CustomHeaders.Values['X-Flushed']);
+      Assert.AreEqual(1, lResponseInfo.Cookies.Count);
+      Assert.AreEqual('flushed', lResponseInfo.Cookies[0].CookieName);
+    finally
+      lResponseInfo.Free;
+    end;
+  finally
+    lServer.Free;
   end;
 end;
 
