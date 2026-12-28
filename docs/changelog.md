@@ -27,6 +27,19 @@ Indra Setiawan)
 - No API or table change. The documented DDL now has `UNIQUE` on `token_hash` and an index on
   `family_id`; existing tables work without them. The in-memory store was not affected.
 
+### Changed
+
+**JsonDataObjects updated to upstream `6583a88` (2026-12-27)**
+
+- **An object property without a value is now an error**. `{"name":"x","age":}` was read as
+  `{"name":"x"}`; it is not valid JSON and now raises `EJsonParserException`, as a missing value in
+  an array already did. A request body like that, bound with `[MVCFromBody]` or `BodyAs`, now gets a
+  400 instead of an object with the property missing; `StrToJSONObject` returns `nil` (or raises, if
+  asked to) and `IsValidJSON` returns `False`. Valid JSON is read as before.
+- Syntax errors in a multi-line JSON string report the real line and column: `Parse(string)` always
+  said line 1.
+- `SaveToStream` / `SaveToFile` with `TEncoding.Unicode` wrote only the first half of the text.
+
 ### Fixed
 
 - **APIGuard: "1 occurrences in 60s"**. The block reason, the alert and the audit

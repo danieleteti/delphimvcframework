@@ -24,6 +24,10 @@ SOFTWARE.
 
 {$IFDEF FPC}
   {$mode DelphiUnicode}
+  // Disable checks used by the Delphi branch below; deliberate unsigned arithmetic relies on this.
+  {$Q-}{$R-}{$S-}
+  // Preserve double precision when evaluating reciprocal powers used by the number parser.
+  {$MINFPCONSTPREC 64}
 {$ELSE}
   {$A8,B-,C+,E-,F-,G+,H+,I+,J-,K-,M-,N-,O+,P+,Q-,R-,S-,T-,U-,V+,W-,X+,Z1}
   {$WARN WIDECHAR_REDUCED OFF} // All sets only use ASCII chars (<=#127) and the compiler generates the >=#128 check itself
@@ -39,7 +43,12 @@ unit JsonDataObjects;
 {--------------------------------------------------------------------------------------------------}
 {$IFDEF FPC}
   {$DEFINE SUPPORTS_UTF8STRING}
+  {$IFDEF FPC_HAS_TYPE_EXTENDED}
+    {$DEFINE EXTENDED_OVERLOADS} // Separate overloads for Double and Extended
+  {$ENDIF}
 {$ELSE}
+  {$DEFINE EXTENDED_OVERLOADS} // Separate overloads for Double and Extended
+
   {$IFDEF VER200}
     // Delphi 2009's ErrorInsight parser uses the CompilerVersion's memory address instead of 20.0, failing all the
     // IF CompilerVersion compiler directives
@@ -137,6 +146,12 @@ unit JsonDataObjects;
 // the CPU locks for those string assignments.
 {$DEFINE USE_FAST_STRASG_FOR_INTERNAL_STRINGS}
 
+// Disables automatic inclusion of cwstring on FPC Unix platforms.
+// By default, cwstring installs an application-wide Unicode/WideString manager
+// backed by the system C library. Define NO_CWSTRING if the application installs
+// its own manager, such as fpwidestring. Without a suitable manager, some string
+// conversions and Variant string comparisons may raise ENoWideStringSupport.
+{.$DEFINE NO_CWSTRING}
 
 {$IFDEF MSWINDOWS}
   // When adding JSON object properties with string literals, the string literals are stored directly
@@ -166,6 +181,13 @@ unit JsonDataObjects;
 interface
 
 uses
+  {$IFDEF FPC}
+    {$IFDEF UNIX}
+      {$IFNDEF NO_CWSTRING}
+      cwstring,
+      {$ENDIF}
+    {$ENDIF}
+  {$ENDIF}
   {$IFDEF HAS_UNIT_SCOPE}
   System.SysUtils, System.Classes;
   {$ELSE}
@@ -525,10 +547,10 @@ type
     //class operator Implicit(const Value: TJsonDataValueHelper): UInt64; overload;  conflicts with Int64 operator
     class operator Implicit(const Value: Double): TJsonDataValueHelper; overload;
     class operator Implicit(const Value: TJsonDataValueHelper): Double; overload;
-    {$IFNDEF FPC}
+    {$IFDEF EXTENDED_OVERLOADS}
     class operator Implicit(const Value: Extended): TJsonDataValueHelper; overload;
     class operator Implicit(const Value: TJsonDataValueHelper): Extended; overload;
-    {$ENDIF ~FPC}
+    {$ENDIF EXTENDED_OVERLOADS}
     class operator Implicit(const Value: TDateTime): TJsonDataValueHelper; overload;
     class operator Implicit(const Value: TJsonDataValueHelper): TDateTime; overload;
     class operator Implicit(const Value: Boolean): TJsonDataValueHelper; overload;
@@ -2135,6 +2157,25 @@ begin
     raise EJsonParserException.CreateResFmt(@RsInvalidHexNumber, [P^], Reader.FLineNum, Reader.GetLineColumn, Reader.GetPosition);
 end;
 
+function NormalizeDateTimeMilliseconds(const Value: TDateTime): TDateTime;
+{$IF defined(MSWINDOWS) or defined(FPC)}
+var
+  ST: TSystemTime;
+{$IFEND}
+begin
+  // Reconstructs a TDateTime from calendar fields with millisecond precision,
+  // removing sub-millisecond rounding errors introduced by floating-point
+  // date/time arithmetic, such as time-zone adjustments. This gives equivalent
+  // timestamps a consistent representation for exact comparisons.
+  {$IF defined(MSWINDOWS) or defined(FPC)}
+  DateTimeToSystemTime(Value, ST);
+  Result := SystemTimeToDateTime(ST);
+  {$ELSE}
+  // Delphi declares TSystemTime and its conversion functions only for Windows
+  Result := TimeStampToDateTime(DateTimeToTimeStamp(Value));
+  {$IFEND}
+end;
+
 function UtcDateTimeToLocalDateTime(UtcDateTime: TDateTime): TDateTime;
 {$IFDEF MSWINDOWS}
 var
@@ -2148,7 +2189,12 @@ begin
 end;
 {$ELSE}
 begin
+  {$IFDEF FPC}
+  Result := UniversalTimeToLocal(UtcDateTime);
+  {$ELSE}
   Result := TTimeZone.Local.ToLocalTime(UtcDateTime);
+  {$ENDIF FPC}
+  Result := NormalizeDateTimeMilliseconds(Result);
 end;
 {$ENDIF MSWINDOWS}
 
@@ -2165,7 +2211,12 @@ begin
 end;
 {$ELSE}
 begin
+  {$IFDEF FPC}
+  Result := LocalTimeToUniversal(DateTime);
+  {$ELSE}
   Result := TTimeZone.Local.ToUniversalTime(DateTime);
+  {$ENDIF FPC}
+  Result := NormalizeDateTimeMilliseconds(Result);
 end;
 {$ENDIF MSWINDOWS}
 
@@ -2211,7 +2262,11 @@ begin
   else
     Result := Format('%.4d-%.2d-%.2dT%.2d:%.2d:%.2d.%.3d', [Year, Month, Day, Hour, Minute, Second, Milliseconds]);
 
+  {$IFDEF FPC}
+  Offset := Value - LocalTimeToUniversal(Value);
+  {$ELSE}
   Offset := Value - TTimeZone.Local.ToUniversalTime(Value);
+  {$ENDIF FPC}
   DecodeTime(Offset, Hour, Minute, Second, MilliSeconds);
   if Offset < 0 then
     Result := Format('%s-%.2d:%.2d', [Result, Hour, Minute])
@@ -3031,6 +3086,10 @@ begin
       begin
         ParseItemValue(FParser.AddProperty(Data, FPropName));
       end;
+  {$IFDEF STRICT_JSON_PARSER}
+  else
+    Accept(jtkValue);
+  {$ENDIF STRICT_JSON_PARSER}
   end;
 end;
 
@@ -4242,7 +4301,13 @@ end;
 {$ELSE}
 begin
   if UseUtcTime then
-    Result := UtcDateTimeToJSON(TTimeZone.Local.ToUniversalTime(Value))
+  begin
+    {$IFDEF FPC}
+    Result := UtcDateTimeToJSON(LocalTimeToUniversal(Value));
+    {$ELSE}
+    Result := UtcDateTimeToJSON(TTimeZone.Local.ToUniversalTime(Value));
+    {$ENDIF FPC}
+  end
   else
     Result := DateTimeToISO8601(Value);
 end;
@@ -4278,9 +4343,12 @@ begin
     end;
     if (P[0] = ')') and (P[1] = '/') and (P[2] = #0) then
     begin
+      // Floating-point addition may introduce sub-millisecond rounding errors
       Result := UnixDateDelta + (MSecsSince1970 / MSecsPerDay);
       if ConvertToLocalTime then
-        Result := UtcDateTimeToLocalDateTime(Result);
+        Result := UtcDateTimeToLocalDateTime(Result)
+      else
+        Result := NormalizeDateTimeMilliseconds(Result);
     end
     else
       Result := 0; // invalid format
@@ -4332,7 +4400,8 @@ begin
             Inc(P);
           ParseDateTimePart(P, OffsetMin, 2);
 
-          Result := Result + (EncodeTime(OffsetHour, OffsetMin, 0, 0) * Sign);
+          // Floating-point addition may introduce sub-millisecond rounding errors
+          Result := Result + (EncodeTime(OffsetHour, OffsetMin, 0, 0) * Double(Sign));
         end
         else
         begin
@@ -4342,7 +4411,9 @@ begin
       end;
 
       if ConvertToLocalTime then
-        Result := UtcDateTimeToLocalDateTime(Result);
+        Result := UtcDateTimeToLocalDateTime(Result)
+      else
+        Result := NormalizeDateTimeMilliseconds(Result);
     end;
   end;
 end;
@@ -6652,6 +6723,7 @@ begin
               tkInteger, tkChar, tkWChar:
                 SetOrdProp(AObject, PropList[Index], Item.IntValue);
 
+              {$IFDEF FPC} tkBool, {$ENDIF}
               tkEnumeration:
                 SetOrdProp(AObject, PropList[Index], Item.IntValue);
 
@@ -6758,6 +6830,7 @@ begin
             tkInteger, tkChar, tkWChar:
               InternAdd(PropName, GetOrdProp(AObject, PropList[Index]));
 
+            {$IFDEF FPC} tkBool, {$ENDIF}
             tkEnumeration:
               begin
                 PropType := PropList[Index].PropType{$IFNDEF FPC}^{$ENDIF};
@@ -7412,7 +7485,7 @@ begin
   begin
     if FEncoding = TEncoding.Unicode then
     begin
-      FStream.Write(FStringBuffer.Data[0], FStringBuffer.Len);
+      FStream.Write(FStringBuffer.Data[0], FStringBuffer.Len * SizeOf(Char));
       FStringBuffer.FLen := 0;
     end
     else if FStream is TMemoryStream then
@@ -8298,7 +8371,18 @@ begin
   P := FText;
   EndP := FTextEnd;
   while (P < EndP) and (P^ <= #32) do
+  begin
+    case P^ of
+      #10, #13:
+        begin
+          if (P^ = #13) and (P + 1 < EndP) and (P[1] = #10) then
+            Inc(P); // #13#10 is one line break
+          Inc(FLineNum);
+          FLineStart := P + 1;
+        end;
+    end;
     Inc(P);
+  end;
 
   if P < EndP then
   begin
@@ -9619,7 +9703,7 @@ begin
     end;
 end;
 
-{$IFNDEF FPC}
+{$IFDEF EXTENDED_OVERLOADS}
 class operator TJsonDataValueHelper.Implicit(const Value: Extended): TJsonDataValueHelper;  // same as double
 begin
   Result.InternClear(iscNone);
@@ -9669,7 +9753,7 @@ begin
       Result := 0;
     end;
 end;
-{$ENDIF ~FPC}
+{$ENDIF EXTENDED_OVERLOADS}
 
 class operator TJsonDataValueHelper.Implicit(const Value: TDateTime): TJsonDataValueHelper;
 begin
